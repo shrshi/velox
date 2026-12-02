@@ -17,6 +17,7 @@
 #include "velox/experimental/cudf/CudfConfig.h"
 #include "velox/experimental/cudf/CudfNoDefaults.h"
 #include "velox/experimental/cudf/exec/CudfHashJoin.h"
+#include "velox/experimental/cudf/exec/CudfJoinIndices.h"
 #include "velox/experimental/cudf/exec/GpuResources.h"
 #include "velox/experimental/cudf/exec/Utilities.h"
 #include "velox/experimental/cudf/exec/VeloxCudfInterop.h"
@@ -442,7 +443,7 @@ void CudfHashJoinProbe::doNoMoreInput() {
           probeStreams.push_back(probe->lastProbeStream_);
         }
       }
-      joinProbeStreams(probeStreams, stream);
+      CudfJoinMatchTracker::joinPeerStreams(probeStreams, stream);
 
       for (const auto& peer : peerOperators) {
         auto* probe = peer->as<CudfHashJoinProbe>();
@@ -669,15 +670,15 @@ std::vector<CudfHashJoinProbe::JoinOutput> CudfHashJoinProbe::innerJoin(
     auto [leftJoinIndices, rightJoinIndices] = hb->inner_join(
         leftTableView.select(leftKeyIndices_), std::nullopt, stream, tempMrs());
 
-    auto leftIndicesCol = indicesView(*leftJoinIndices);
-    auto rightIndicesCol = indicesView(*rightJoinIndices);
+    auto leftIndicesCol = CudfJoinIndices::view(*leftJoinIndices);
+    auto rightIndicesCol = CudfJoinIndices::view(*rightJoinIndices);
     std::vector<std::unique_ptr<cudf::column>> joinedCols;
 
     if (joinNode_->filter()) {
       if (useAstFilter_) {
         // Use extended views (with precomputed columns) for filter evaluation
         auto [filteredLeftJoinIndices, filteredRightJoinIndices] =
-            filterJoinIndices(
+            CudfJoinIndices::filter(
                 extendedLeftView,
                 extendedRightView,
                 leftIndicesCol,
@@ -687,9 +688,9 @@ std::vector<CudfHashJoinProbe::JoinOutput> CudfHashJoinProbe::innerJoin(
         // Use original views (without precomputed columns) for gathering output
         cudfOutputs.push_back(unfilteredOutput(
             leftTableView,
-            indicesView(*filteredLeftJoinIndices),
+            CudfJoinIndices::view(*filteredLeftJoinIndices),
             rightTableView,
-            indicesView(*filteredRightJoinIndices),
+            CudfJoinIndices::view(*filteredRightJoinIndices),
             stream));
       } else {
         cudfOutputs.push_back(filteredOutput(
@@ -746,7 +747,7 @@ std::vector<CudfHashJoinProbe::JoinOutput> CudfHashJoinProbe::leftJoin(
         // Inline filter_join_indices so we can access post-filter left indices
         // for match tracking.
         auto [filteredLeftJoinIndices, filteredRightJoinIndices] =
-            filterJoinIndices(
+            CudfJoinIndices::filter(
                 extendedLeftView,
                 extendedRightView,
                 leftIndicesCol,
@@ -755,8 +756,10 @@ std::vector<CudfHashJoinProbe::JoinOutput> CudfHashJoinProbe::leftJoin(
                 stream);
 
         if (filteredLeftJoinIndices->size() > 0) {
-          auto filteredLeftCol = indicesView(*filteredLeftJoinIndices);
-          auto filteredRightCol = indicesView(*filteredRightJoinIndices);
+          auto filteredLeftCol =
+              CudfJoinIndices::view(*filteredLeftJoinIndices);
+          auto filteredRightCol =
+              CudfJoinIndices::view(*filteredRightJoinIndices);
 
           probeTracker.update(filteredLeftCol, stream, get_temp_mr());
 
@@ -802,8 +805,8 @@ std::vector<CudfHashJoinProbe::JoinOutput> CudfHashJoinProbe::leftJoin(
       continue;
     }
 
-    auto leftIndicesCol = indicesView(*leftJoinIndices);
-    auto rightIndicesCol = indicesView(*rightJoinIndices);
+    auto leftIndicesCol = CudfJoinIndices::view(*leftJoinIndices);
+    auto rightIndicesCol = CudfJoinIndices::view(*rightJoinIndices);
 
     processBatch(leftIndicesCol, rightIndicesCol, rightTableView, i);
   }
@@ -839,11 +842,11 @@ std::vector<CudfHashJoinProbe::JoinOutput> CudfHashJoinProbe::rightJoin(
       // Mark matched build rows by checking which row indices appear in
       // rightJoinIndices. Use contains to avoid scatter with duplicate indices.
       rightMatchedFlags_[i].update(
-          indicesView(*rightJoinIndices), stream, get_temp_mr());
+          CudfJoinIndices::view(*rightJoinIndices), stream, get_temp_mr());
     }
 
-    auto leftIndicesCol = indicesView(*leftJoinIndices);
-    auto rightIndicesCol = indicesView(*rightJoinIndices);
+    auto leftIndicesCol = CudfJoinIndices::view(*leftJoinIndices);
+    auto rightIndicesCol = CudfJoinIndices::view(*rightJoinIndices);
     std::vector<std::unique_ptr<cudf::column>> joinedCols;
 
     if (joinNode_->filter()) {
@@ -907,14 +910,14 @@ std::vector<CudfHashJoinProbe::JoinOutput> CudfHashJoinProbe::fullJoin(
       continue;
     }
 
-    auto leftIndicesCol = indicesView(*leftJoinIndices);
-    auto rightIndicesCol = indicesView(*rightJoinIndices);
+    auto leftIndicesCol = CudfJoinIndices::view(*leftJoinIndices);
+    auto rightIndicesCol = CudfJoinIndices::view(*rightJoinIndices);
 
     if (joinNode_->filter()) {
       // Apply filter and keep only pairs where the predicate passes.
       auto extendedRightView = extendedBuildTable(i, rightTableView);
       auto [filteredLeftJoinIndices, filteredRightJoinIndices] =
-          filterJoinIndices(
+          CudfJoinIndices::filter(
               extendedLeftView,
               extendedRightView,
               leftIndicesCol,
@@ -923,8 +926,9 @@ std::vector<CudfHashJoinProbe::JoinOutput> CudfHashJoinProbe::fullJoin(
               stream);
 
       if (filteredLeftJoinIndices->size() > 0) {
-        auto filteredLeftCol = indicesView(*filteredLeftJoinIndices);
-        auto filteredRightCol = indicesView(*filteredRightJoinIndices);
+        auto filteredLeftCol = CudfJoinIndices::view(*filteredLeftJoinIndices);
+        auto filteredRightCol =
+            CudfJoinIndices::view(*filteredRightJoinIndices);
 
         probeTracker.update(filteredLeftCol, stream, get_temp_mr());
         rightMatchedFlags_[i].update(filteredRightCol, stream, get_temp_mr());
@@ -1005,7 +1009,8 @@ CudfHashJoinProbe::leftSemiFilterJoin(
     }
 
     if (leftJoinIndices->size() > 0) {
-      probeTracker.update(indicesView(*leftJoinIndices), stream, get_temp_mr());
+      probeTracker.update(
+          CudfJoinIndices::view(*leftJoinIndices), stream, get_temp_mr());
     }
   }
 
@@ -1030,7 +1035,7 @@ std::unique_ptr<cudf::column> createProbeKeyNullMask(
   auto numRows = keyView.num_rows();
 
   if (keyView.num_columns() == 0 || numRows == 0) {
-    return makeAllFalseColumn(numRows, stream, mr);
+    return CudfJoinMatchTracker::allFalseFlags(numRows, stream, mr);
   }
 
   // Start with first column's null mask
@@ -1166,8 +1171,8 @@ CudfHashJoinProbe::leftSemiProjectJoin(
       continue; // No matches from this build table
     }
 
-    auto leftIndicesCol = indicesView(*leftJoinIndices);
-    auto rightIndicesCol = indicesView(*rightJoinIndices);
+    auto leftIndicesCol = CudfJoinIndices::view(*leftJoinIndices);
+    auto rightIndicesCol = CudfJoinIndices::view(*rightJoinIndices);
 
     cudf::column_view matchedProbeIndices;
     std::unique_ptr<rmm::device_uvector<cudf::size_type>> filteredLeftIndices;
@@ -1175,7 +1180,7 @@ CudfHashJoinProbe::leftSemiProjectJoin(
     if (joinNode_->filter()) {
       // Step 2: Apply filter to the join pairs. INNER_JOIN mode keeps only
       // pairs where the predicate evaluates to true.
-      auto [filteredLeft, filteredRight] = filterJoinIndices(
+      auto [filteredLeft, filteredRight] = CudfJoinIndices::filter(
           extendedLeftView,
           extendedRightView,
           leftIndicesCol,
@@ -1187,7 +1192,7 @@ CudfHashJoinProbe::leftSemiProjectJoin(
       if (filteredLeftIndices->size() == 0) {
         continue; // No matches passed filter
       }
-      matchedProbeIndices = indicesView(*filteredLeftIndices);
+      matchedProbeIndices = CudfJoinIndices::view(*filteredLeftIndices);
     } else {
       // No filter - use inner join results directly
       matchedProbeIndices = leftIndicesCol;
@@ -1251,7 +1256,7 @@ CudfHashJoinProbe::leftSemiProjectJoin(
             return;
           }
 
-          auto [filteredLeft, filteredRight] = filterJoinIndices(
+          auto [filteredLeft, filteredRight] = CudfJoinIndices::filter(
               extendedLeftView,
               extendedRight,
               syntheticLeft->view(),
@@ -1263,8 +1268,11 @@ CudfHashJoinProbe::leftSemiProjectJoin(
             return;
           }
 
-          auto indeterminate = matchedRowFlags(
-              indicesView(*filteredLeft), numProbeRows, stream, get_temp_mr());
+          auto indeterminate = CudfJoinMatchTracker::matchedFlags(
+              CudfJoinIndices::view(*filteredLeft),
+              numProbeRows,
+              stream,
+              get_temp_mr());
 
           indeterminateCol = cudf::binary_operation(
               indeterminateCol->view(),
@@ -1293,8 +1301,8 @@ CudfHashJoinProbe::leftSemiProjectJoin(
           createProbeKeyNullMask(probeKeyView, stream, get_temp_mr());
 
       // Initialize indeterminate column to all false
-      auto indeterminateCol =
-          makeAllFalseColumn(numProbeRows, stream, get_temp_mr());
+      auto indeterminateCol = CudfJoinMatchTracker::allFalseFlags(
+          numProbeRows, stream, get_temp_mr());
 
       // Process each build batch for indeterminate cases
       for (size_t i = 0; i < rightTables.size(); i++) {
@@ -1311,13 +1319,13 @@ CudfHashJoinProbe::leftSemiProjectJoin(
 
         // Type B: Null probe keys × all build rows
         if (probeHasNulls) {
-          auto nullProbeIndices = getMaskedIndices(
+          auto nullProbeIndices = CudfJoinIndices::fromMask(
               probeKeyNullMask->view(),
-              MaskType::kMatched,
+              CudfJoinIndices::MaskType::kMatched,
               stream,
               get_temp_mr());
           auto allBuildIndices =
-              rowIndexSequence(numBuildRows, stream, get_temp_mr());
+              CudfJoinIndices::sequence(numBuildRows, stream, get_temp_mr());
 
           accumulateIndeterminate(
               nullProbeIndices->view(),
@@ -1343,13 +1351,16 @@ CudfHashJoinProbe::leftSemiProjectJoin(
               stream,
               tempMrs());
 
-          auto typeAProbeIndices = getMaskedIndices(
-              typeAMask->view(), MaskType::kMatched, stream, get_temp_mr());
+          auto typeAProbeIndices = CudfJoinIndices::fromMask(
+              typeAMask->view(),
+              CudfJoinIndices::MaskType::kMatched,
+              stream,
+              get_temp_mr());
           auto buildKeyNullMask =
               createProbeKeyNullMask(buildKeyView, stream, get_temp_mr());
-          auto nullBuildIndices = getMaskedIndices(
+          auto nullBuildIndices = CudfJoinIndices::fromMask(
               buildKeyNullMask->view(),
-              MaskType::kMatched,
+              CudfJoinIndices::MaskType::kMatched,
               stream,
               get_temp_mr());
 
@@ -1484,7 +1495,7 @@ CudfHashJoinProbe::rightSemiFilterJoin(
         rightTableView.select(rightKeyIndices_), stream, tempMrs());
   }
 
-  auto rightIndicesCol = indicesView(*rightJoinIndices);
+  auto rightIndicesCol = CudfJoinIndices::view(*rightJoinIndices);
   auto leftIndicesCol = cudf::empty_like(rightIndicesCol);
   cudfOutputs.push_back(unfilteredOutput(
       leftTableView,
@@ -1563,7 +1574,7 @@ std::vector<CudfHashJoinProbe::JoinOutput> CudfHashJoinProbe::antiJoin(
     }
   }
 
-  auto leftIndicesCol = indicesView(*leftJoinIndices);
+  auto leftIndicesCol = CudfJoinIndices::view(*leftJoinIndices);
   auto rightIndicesCol = cudf::empty_like(leftIndicesCol);
   cudfOutputs.push_back(unfilteredOutput(
       leftTableView,
@@ -1642,7 +1653,7 @@ RowVectorPtr CudfHashJoinProbe::doGetOutput() {
             concatenateTables(std::move(toConcat), stream, get_output_mr());
         finished_ = true;
         auto size = outputType_->size() == 0 ? unmatchedRows : out->num_rows();
-        return makeJoinOutput(
+        return CudfJoinOutputLayout::makeOutput(
             pool(), outputType_, size, std::move(out), stream);
       }
       finished_ = true;
@@ -1738,7 +1749,7 @@ RowVectorPtr CudfHashJoinProbe::doGetOutput() {
       concatenateTables(std::move(cudfOutputTables), stream, get_output_mr());
   auto const size =
       outputType_->size() == 0 ? zeroColumnOutputRows : cudfOutput->num_rows();
-  return makeJoinOutput(
+  return CudfJoinOutputLayout::makeOutput(
       pool(), outputType_, size, std::move(cudfOutput), stream);
 }
 
