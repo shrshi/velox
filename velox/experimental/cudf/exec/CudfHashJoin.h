@@ -140,20 +140,6 @@ class CudfHashJoinProbe : public CudfOperatorBase {
   std::vector<PrecomputeInstruction> leftPrecomputeInstructions_;
   /** @brief Precompute instructions for right (build) table columns */
   std::vector<PrecomputeInstruction> rightPrecomputeInstructions_;
-
-  // Returns 'probeView' with the probe-side precomputed filter columns
-  // appended. 'precomputed' owns those columns and must outlive the view.
-  cudf::table_view extendedProbeView(
-      cudf::table_view probeView,
-      std::vector<ColumnOrView>& precomputed,
-      cuda::stream_ref stream) const;
-
-  // Returns the cached extended view of build table 'buildTableIdx', or
-  // 'buildView' if the filter has no build-side precomputed columns.
-  cudf::table_view extendedBuildView(
-      size_t buildTableIdx,
-      cudf::table_view buildView) const;
-
   /** @brief Row type for probe table (needed for precomputation) */
   RowTypePtr probeType_;
   /** @brief Row type for build table (needed for precomputation) */
@@ -226,6 +212,29 @@ class CudfHashJoinProbe : public CudfOperatorBase {
     std::unique_ptr<cudf::table> table;
     vector_size_t numRows;
   };
+
+  /**
+   * @brief Appends the probe-side columns that the AST filter reads but cannot
+   * compute itself.
+   * @param probeView Probe-side table view
+   * @param precomputed Receives the appended columns; must outlive the result
+   * @param stream CUDA stream for operations
+   * @return probeView with the precomputed columns appended, or probeView
+   * itself when the join has no AST filter or the filter needs none
+   */
+  cudf::table_view extendProbeTable(
+      cudf::table_view probeView,
+      std::vector<ColumnOrView>& precomputed,
+      cuda::stream_ref stream) const;
+
+  /**
+   * @brief Returns build batch batchIndex with its cached precomputed filter
+   * columns appended, or buildView when the join has no AST filter or the
+   * filter needs none.
+   */
+  cudf::table_view extendedBuildTable(
+      size_t batchIndex,
+      cudf::table_view buildView) const;
 
   /**
    * @brief Performs inner join between probe table and all build tables.
