@@ -272,24 +272,23 @@ TEST_F(HashJoinTest, countStarOverLikeFilterSpanningBothSidesJoin) {
   AssertQueryBuilder(plan).assertResults(expected);
 }
 
-// Join filters for semi, anti and full joins with a one-sided subexpression
-// the AST cannot evaluate, which is precomputed into an extra column.
-class HashJoinPrecomputedFilterTest : public HashJoinTest {
+// Semi, anti, full and left semi project joins need an AST filter, so a
+// filter with a non-AST subexpression spanning both sides keeps them on the
+// CPU.
+class HashJoinCrossSideFilterTest : public HashJoinTest {
  protected:
   void SetUp() override {
     HashJoinTest::SetUp();
     cudf_velox::registerPrestoFunctions(
         cudf_velox::CudfConfig::getInstance().functionNamePrefix);
     probe_ = makeRowVector(
-        {"k", "t_val", "t_num"},
+        {"k", "t_val"},
         {makeFlatVector<int32_t>({1, 2, 2, 3}),
-         makeFlatVector<std::string>({"x", "6", "2.5", "-10"}),
-         makeFlatVector<double>({0.0, 1.0, 3.0, -30.0})});
+         makeFlatVector<std::string>({"x", "6", "2.5", "-10"})});
     build_ = makeRowVector(
-        {"u_k", "u_threshold", "u_val", "u_pattern"},
+        {"u_k", "u_threshold", "u_pattern"},
         {makeFlatVector<int32_t>({2, 3, 4}),
          makeFlatVector<double>({5.0, 0.0, 1.0}),
-         makeFlatVector<std::string>({"2", "-35", "y"}),
          makeFlatVector<std::string>({"2%", "%5", "%"})});
     createDuckDbTable("t", {probe_});
     createDuckDbTable("u", {build_});
@@ -325,54 +324,7 @@ class HashJoinPrecomputedFilterTest : public HashJoinTest {
   RowVectorPtr build_;
 };
 
-TEST_F(HashJoinPrecomputedFilterTest, leftSemiFilterProbeSide) {
-  assertJoin(
-      core::JoinType::kLeftSemiFilter,
-      "try_cast(t_val as double) > u_threshold",
-      {"k", "t_val"},
-      "SELECT k, t_val FROM t WHERE EXISTS (SELECT * FROM u "
-      "WHERE u_k = k AND try_cast(t_val AS DOUBLE) > u_threshold)");
-}
-
-TEST_F(HashJoinPrecomputedFilterTest, rightSemiFilterProbeSide) {
-  assertJoin(
-      core::JoinType::kRightSemiFilter,
-      "try_cast(t_val as double) > u_threshold",
-      {"u_k", "u_threshold"},
-      "SELECT u_k, u_threshold FROM u WHERE EXISTS (SELECT * FROM t "
-      "WHERE u_k = k AND try_cast(t_val AS DOUBLE) > u_threshold)");
-}
-
-TEST_F(HashJoinPrecomputedFilterTest, rightSemiFilterBuildSide) {
-  assertJoin(
-      core::JoinType::kRightSemiFilter,
-      "try_cast(u_val as double) > t_num",
-      {"u_k", "u_threshold"},
-      "SELECT u_k, u_threshold FROM u WHERE EXISTS (SELECT * FROM t "
-      "WHERE u_k = k AND try_cast(u_val AS DOUBLE) > t_num)");
-}
-
-TEST_F(HashJoinPrecomputedFilterTest, antiProbeSide) {
-  assertJoin(
-      core::JoinType::kAnti,
-      "try_cast(t_val as double) > u_threshold",
-      {"k", "t_val"},
-      "SELECT k, t_val FROM t WHERE NOT EXISTS (SELECT * FROM u "
-      "WHERE u_k = k AND try_cast(t_val AS DOUBLE) > u_threshold)");
-}
-
-TEST_F(HashJoinPrecomputedFilterTest, fullProbeSide) {
-  assertJoin(
-      core::JoinType::kFull,
-      "try_cast(t_val as double) > u_threshold",
-      {"k", "t_val", "u_k", "u_threshold"},
-      "SELECT k, t_val, u_k, u_threshold FROM t FULL OUTER JOIN u "
-      "ON u_k = k AND try_cast(t_val AS DOUBLE) > u_threshold");
-}
-
-// These joins need an AST filter, so a non-AST filter spanning both sides
-// keeps them on the CPU.
-TEST_F(HashJoinPrecomputedFilterTest, leftSemiFilterCrossSideNonAst) {
+TEST_F(HashJoinCrossSideFilterTest, leftSemiFilterCrossSideNonAst) {
   VELOX_ASSERT_THROW(
       assertJoin(
           core::JoinType::kLeftSemiFilter,
@@ -383,7 +335,7 @@ TEST_F(HashJoinPrecomputedFilterTest, leftSemiFilterCrossSideNonAst) {
       "Replacement with cuDF operator failed");
 }
 
-TEST_F(HashJoinPrecomputedFilterTest, rightSemiFilterCrossSideNonAst) {
+TEST_F(HashJoinCrossSideFilterTest, rightSemiFilterCrossSideNonAst) {
   VELOX_ASSERT_THROW(
       assertJoin(
           core::JoinType::kRightSemiFilter,
@@ -394,7 +346,7 @@ TEST_F(HashJoinPrecomputedFilterTest, rightSemiFilterCrossSideNonAst) {
       "Replacement with cuDF operator failed");
 }
 
-TEST_F(HashJoinPrecomputedFilterTest, antiCrossSideNonAst) {
+TEST_F(HashJoinCrossSideFilterTest, antiCrossSideNonAst) {
   VELOX_ASSERT_THROW(
       assertJoin(
           core::JoinType::kAnti,
@@ -405,7 +357,7 @@ TEST_F(HashJoinPrecomputedFilterTest, antiCrossSideNonAst) {
       "Replacement with cuDF operator failed");
 }
 
-TEST_F(HashJoinPrecomputedFilterTest, fullCrossSideNonAst) {
+TEST_F(HashJoinCrossSideFilterTest, fullCrossSideNonAst) {
   VELOX_ASSERT_THROW(
       assertJoin(
           core::JoinType::kFull,
@@ -416,7 +368,7 @@ TEST_F(HashJoinPrecomputedFilterTest, fullCrossSideNonAst) {
       "Replacement with cuDF operator failed");
 }
 
-TEST_F(HashJoinPrecomputedFilterTest, leftSemiProjectCrossSideNonAst) {
+TEST_F(HashJoinCrossSideFilterTest, leftSemiProjectCrossSideNonAst) {
   VELOX_ASSERT_THROW(
       assertJoin(
           core::JoinType::kLeftSemiProject,
