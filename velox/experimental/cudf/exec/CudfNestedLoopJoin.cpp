@@ -43,6 +43,8 @@
 #include <cudf/scalar/scalar_factories.hpp>
 #include <cudf/stream_compaction.hpp>
 
+#include <exception>
+
 namespace facebook::velox::cudf_velox {
 
 namespace {
@@ -215,9 +217,15 @@ void CudfNestedLoopJoinProbe::initialize() {
 }
 
 void CudfNestedLoopJoinProbe::doClose() {
-  // Wait for this probe's reads before releasing the state they read.
+  // Wait for this probe's reads before releasing the state they read, even if
+  // Operator::close() throws.
+  std::exception_ptr closeError;
+  try {
+    Operator::close();
+  } catch (...) {
+    closeError = std::current_exception();
+  }
   readTracker_.waitForCompletion();
-  Operator::close();
   buildData_.reset();
   probeMatchedFlags_.reset();
   buildMatchedFlags_.reset();
@@ -225,6 +233,9 @@ void CudfNestedLoopJoinProbe::doClose() {
   scalars_.clear();
   tree_ = {};
   filterEvaluator_.reset();
+  if (closeError) {
+    std::rethrow_exception(closeError);
+  }
 }
 
 bool CudfNestedLoopJoinProbe::needsInput() const {
@@ -871,10 +882,14 @@ RowVectorPtr CudfNestedLoopJoinProbe::doGetOutput() {
           buildData_->table->view(),
           buildData_->rowCount,
           stream);
-      if (result->num_rows() > 0) {
-        auto size = static_cast<vector_size_t>(result->num_rows());
-        return CudfJoinOutputLayout::makeOutput(
-            operatorCtx_->pool(), outputType_, size, std::move(result), stream);
+      auto size = static_cast<vector_size_t>(result->num_rows());
+      if (auto output = CudfJoinOutputLayout::makeOutput(
+              operatorCtx_->pool(),
+              outputType_,
+              size,
+              std::move(result),
+              stream)) {
+        return output;
       }
       // Join produced no matched rows; fall through to mismatch emission.
     }
@@ -884,16 +899,16 @@ RowVectorPtr CudfNestedLoopJoinProbe::doGetOutput() {
         emitProbeMismatchRows(cudfInput->getTableView(), stream);
     input_.reset();
     probeMatchedFlags_.reset();
-    if (mismatchResult && mismatchResult->num_rows() > 0) {
-      auto size = static_cast<vector_size_t>(mismatchResult->num_rows());
-      return CudfJoinOutputLayout::makeOutput(
-          operatorCtx_->pool(),
-          outputType_,
-          size,
-          std::move(mismatchResult),
-          stream);
+    if (!mismatchResult) {
+      return nullptr;
     }
-    return nullptr;
+    auto size = static_cast<vector_size_t>(mismatchResult->num_rows());
+    return CudfJoinOutputLayout::makeOutput(
+        operatorCtx_->pool(),
+        outputType_,
+        size,
+        std::move(mismatchResult),
+        stream);
   }
 
   // Join probe against the single build table.
@@ -922,12 +937,10 @@ RowVectorPtr CudfNestedLoopJoinProbe::doGetOutput() {
         buildData_->table->view(),
         buildData_->rowCount,
         stream);
-    if (result->num_rows() > 0) {
-      input_.reset();
-      auto size = static_cast<vector_size_t>(result->num_rows());
-      return CudfJoinOutputLayout::makeOutput(
-          operatorCtx_->pool(), outputType_, size, std::move(result), stream);
-    }
+    input_.reset();
+    auto size = static_cast<vector_size_t>(result->num_rows());
+    return CudfJoinOutputLayout::makeOutput(
+        operatorCtx_->pool(), outputType_, size, std::move(result), stream);
   }
 
   // Left/full join with empty build: emit all probe rows as mismatches.
@@ -936,16 +949,16 @@ RowVectorPtr CudfNestedLoopJoinProbe::doGetOutput() {
         emitProbeMismatchRows(cudfInput->getTableView(), stream);
     input_.reset();
     probeMatchedFlags_.reset();
-    if (mismatchResult && mismatchResult->num_rows() > 0) {
-      auto size = static_cast<vector_size_t>(mismatchResult->num_rows());
-      return CudfJoinOutputLayout::makeOutput(
-          operatorCtx_->pool(),
-          outputType_,
-          size,
-          std::move(mismatchResult),
-          stream);
+    if (!mismatchResult) {
+      return nullptr;
     }
-    return nullptr;
+    auto size = static_cast<vector_size_t>(mismatchResult->num_rows());
+    return CudfJoinOutputLayout::makeOutput(
+        operatorCtx_->pool(),
+        outputType_,
+        size,
+        std::move(mismatchResult),
+        stream);
   }
 
   input_.reset();
