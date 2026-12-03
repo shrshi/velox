@@ -40,7 +40,6 @@
 #include <cudf/groupby.hpp>
 #include <cudf/join/filtered_join.hpp>
 #include <cudf/join/join.hpp>
-#include <cudf/join/mixed_join.hpp>
 #include <cudf/null_mask.hpp>
 #include <cudf/reduction.hpp>
 #include <cudf/reshape.hpp>
@@ -155,14 +154,14 @@ void CudfHashJoinBuild::buildAndPublish(std::vector<CudfVectorPtr> inputs) {
         buildType->getChildIdx(rightKeys[i]->name()));
   }
 
-  // Construct hash_join object for join types that use hb->inner_join() or
-  // hb->left_join(). Semi filter and anti joins use standalone cudf functions
-  // (e.g., mixed_left_semi_join, filtered_join) that build hash tables
-  // internally, so they don't need this.
+  // These join types probe a hash_join; no-filter semi/anti use filtered_join.
   bool buildHashJoin =
       (joinNode_->isInnerJoin() || joinNode_->isLeftJoin() ||
        joinNode_->isRightJoin() || joinNode_->isFullJoin() ||
-       joinNode_->isLeftSemiProjectJoin());
+       joinNode_->isLeftSemiProjectJoin() ||
+       (joinNode_->filter() &&
+        (joinNode_->isLeftSemiFilterJoin() ||
+         joinNode_->isRightSemiFilterJoin() || joinNode_->isAntiJoin())));
 
   std::vector<std::shared_ptr<cudf::hash_join>> hashObjects;
   for (auto i = 0; i < tbls.size(); i++) {
@@ -959,6 +958,7 @@ CudfHashJoinProbe::leftSemiFilterJoin(
   std::vector<JoinOutput> cudfOutputs;
 
   auto& rightTables = hashObject_.value().tables;
+  auto& hbs = hashObject_.value().hashJoins;
   auto numProbeRows = leftTableView.num_rows();
 
   // Track which probe rows matched across all build chunks so that each
@@ -976,15 +976,21 @@ CudfHashJoinProbe::leftSemiFilterJoin(
 
     if (joinNode_->filter()) {
       auto extendedRightView = extendedBuildTable(i, rightTableView);
-      leftJoinIndices = cudf::mixed_left_semi_join(
+      auto& hb = hbs[i];
+      VELOX_CHECK_NOT_NULL(hb);
+      auto [probeIndices, buildIndices] = hb->inner_join(
           leftTableView.select(leftKeyIndices_),
-          rightTableView.select(rightKeyIndices_),
-          extendedLeftView,
-          extendedRightView,
-          tree_.back(),
-          cudf::null_equality::UNEQUAL,
+          std::nullopt,
           stream,
           tempMrs());
+      leftJoinIndices = CudfJoinIndices::filter(
+                            extendedLeftView,
+                            extendedRightView,
+                            CudfJoinIndices::view(*probeIndices),
+                            CudfJoinIndices::view(*buildIndices),
+                            tree_.back(),
+                            stream)
+                            .first;
     } else {
       cudf::filtered_join filter_join(
           rightTableView.select(rightKeyIndices_),
@@ -1452,20 +1458,32 @@ CudfHashJoinProbe::rightSemiFilterJoin(
       "Multiple right tables not yet supported for rightSemiFilterJoin");
 
   std::unique_ptr<rmm::device_uvector<cudf::size_type>> rightJoinIndices;
+  std::unique_ptr<cudf::column> matchedBuildIndices;
   if (joinNode_->filter()) {
     std::vector<ColumnOrView> probePrecomputed;
     auto extendedProbeView =
         extendProbeTable(leftTableView, probePrecomputed, stream);
     auto extendedBuildView = extendedBuildTable(0, rightTableView);
-    rightJoinIndices = cudf::mixed_left_semi_join(
-        rightTableView.select(rightKeyIndices_),
-        leftTableView.select(leftKeyIndices_),
-        extendedBuildView,
-        extendedProbeView,
-        tree_.back(),
-        cudf::null_equality::UNEQUAL,
-        stream,
-        tempMrs());
+    auto& hb = hashObject_.value().hashJoins[0];
+    VELOX_CHECK_NOT_NULL(hb);
+    auto [probeIndices, buildIndices] = hb->inner_join(
+        leftTableView.select(leftKeyIndices_), std::nullopt, stream, tempMrs());
+    // The build side is the AST left table for right semi joins.
+    auto filteredBuildIndices = CudfJoinIndices::filter(
+                                    extendedBuildView,
+                                    extendedProbeView,
+                                    CudfJoinIndices::view(*buildIndices),
+                                    CudfJoinIndices::view(*probeIndices),
+                                    tree_.back(),
+                                    stream)
+                                    .first;
+    CudfJoinMatchTracker buildTracker(
+        rightTableView.num_rows(), stream, get_temp_mr());
+    if (filteredBuildIndices->size() > 0) {
+      buildTracker.update(
+          CudfJoinIndices::view(*filteredBuildIndices), stream, get_temp_mr());
+    }
+    matchedBuildIndices = buildTracker.matchedIndices(stream, get_temp_mr());
   } else {
     cudf::filtered_join filter_join(
         leftTableView.select(leftKeyIndices_),
@@ -1476,7 +1494,9 @@ CudfHashJoinProbe::rightSemiFilterJoin(
         rightTableView.select(rightKeyIndices_), stream, tempMrs());
   }
 
-  auto rightIndicesCol = CudfJoinIndices::view(*rightJoinIndices);
+  auto rightIndicesCol = joinNode_->filter()
+      ? matchedBuildIndices->view()
+      : CudfJoinIndices::view(*rightJoinIndices);
   auto leftIndicesCol = cudf::empty_like(rightIndicesCol);
   cudfOutputs.push_back(unfilteredOutput(
       leftTableView,
@@ -1528,15 +1548,31 @@ std::vector<CudfHashJoinProbe::JoinOutput> CudfHashJoinProbe::antiJoin(
     auto extendedLeftView =
         extendProbeTable(leftTableView, leftPrecomputed, stream);
     auto extendedRightView = extendedBuildTable(0, rightTableView);
-    leftJoinIndices = cudf::mixed_left_anti_join(
-        leftTableView.select(leftKeyIndices_),
-        rightTableView.select(rightKeyIndices_),
-        extendedLeftView,
-        extendedRightView,
-        tree_.back(),
-        cudf::null_equality::UNEQUAL,
-        stream,
-        tempMrs());
+    auto& hb = hashObject_.value().hashJoins[0];
+    VELOX_CHECK_NOT_NULL(hb);
+    auto [probeIndices, buildIndices] = hb->inner_join(
+        leftTableView.select(leftKeyIndices_), std::nullopt, stream, tempMrs());
+    auto filteredProbeIndices = CudfJoinIndices::filter(
+                                    extendedLeftView,
+                                    extendedRightView,
+                                    CudfJoinIndices::view(*probeIndices),
+                                    CudfJoinIndices::view(*buildIndices),
+                                    tree_.back(),
+                                    stream)
+                                    .first;
+    CudfJoinMatchTracker probeTracker(
+        leftTableView.num_rows(), stream, get_temp_mr());
+    if (filteredProbeIndices->size() > 0) {
+      probeTracker.update(
+          CudfJoinIndices::view(*filteredProbeIndices), stream, get_temp_mr());
+    }
+    appendProbeRowsOutput(
+        cudfOutputs,
+        leftTableView,
+        probeTracker.unmatchedIndices(stream, get_temp_mr()),
+        rightTableView,
+        stream);
+    return cudfOutputs;
   } else {
     auto const rightTableHasNulls =
         cudf::has_nulls(rightTableView.select(rightKeyIndices_));
