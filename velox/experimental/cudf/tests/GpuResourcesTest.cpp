@@ -15,6 +15,8 @@
  */
 
 #include "velox/experimental/cudf/CudfConfig.h"
+#include "velox/experimental/cudf/exec/CudfJoinMatchTracker.h"
+#include "velox/experimental/cudf/exec/CudfJoinReadTracker.h"
 #include "velox/experimental/cudf/exec/GpuResources.h"
 #include "velox/experimental/cudf/exec/ToCudf.h"
 
@@ -25,8 +27,13 @@
 #include <rmm/device_buffer.hpp>
 #include <rmm/resource_ref.hpp>
 
+#include <cuda_runtime.h>
+
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace facebook::velox;
@@ -34,6 +41,27 @@ using namespace facebook::velox::exec::test;
 
 namespace facebook::velox::cudf_velox {
 namespace {
+
+TEST(CudfJoinReadTrackerTest, waitsForInFlightRead) {
+  auto stream = cudfGlobalStreamPool().get_stream();
+  CudfJoinReadTracker tracker;
+  std::atomic<bool> completed{false};
+  {
+    auto readGuard = tracker.beginRead(stream);
+    ASSERT_EQ(
+        cudaLaunchHostFunc(
+            stream.get(),
+            [](void* userData) {
+              std::this_thread::sleep_for(std::chrono::milliseconds(50));
+              static_cast<std::atomic<bool>*>(userData)->store(true);
+            },
+            &completed),
+        cudaSuccess);
+  }
+  tracker.waitForCompletion();
+  EXPECT_TRUE(completed.load());
+  stream.sync(); // Keep completed alive until the callback returns on failure.
+}
 
 constexpr int64_t kAllocSize = 8 << 20; // 8MB.
 
@@ -81,6 +109,23 @@ class GpuResourcesTest : public OperatorTestBase {
   std::string savedMemoryResource_;
   std::string savedOutputMemoryResource_;
 };
+
+TEST_F(GpuResourcesTest, releasePeerAfterCrossStreamMerge) {
+  registerCudf();
+  auto& pool = cudfGlobalStreamPool();
+  auto mergeStream = pool.get_stream();
+  auto peerStream = pool.get_stream();
+  if (peerStream.get() == mergeStream.get()) {
+    GTEST_SKIP() << "Requires distinct CUDA streams";
+  }
+  auto mr = rmm::mr::get_current_device_resource_ref();
+  CudfJoinMatchTracker tracker(512, mergeStream, mr);
+  {
+    CudfJoinMatchTracker peer(512, peerStream, mr);
+    tracker.merge(peer, mergeStream, mr);
+  } // Release the peer before synchronizing the merge stream.
+  EXPECT_EQ(tracker.unmatchedIndices(mergeStream, mr)->size(), 512);
+}
 
 TEST_F(GpuResourcesTest, allocatedBytesWithoutCudf) {
   {

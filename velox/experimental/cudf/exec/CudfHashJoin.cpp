@@ -36,7 +36,6 @@
 #include <cudf/column/column_factories.hpp>
 #include <cudf/concatenate.hpp>
 #include <cudf/copying.hpp>
-#include <cudf/detail/utilities/stream_pool.hpp>
 #include <cudf/filling.hpp>
 #include <cudf/groupby.hpp>
 #include <cudf/join/filtered_join.hpp>
@@ -442,26 +441,6 @@ void CudfHashJoinProbe::doNoMoreInput() {
     isLastDriver_ = true;
     if (hashObject_.has_value()) {
       auto stream = cudfGlobalStreamPool().get_stream();
-
-      // The allPeersArrived barrier above synchronizes CPU threads, but not
-      // GPU streams. A driver's CPU thread may return from getOutput() while
-      // its GPU work (updating rightMatchedFlags_) is still in flight.
-      // joinPeerStreams() orders the GPU work so that all probe stream
-      // operations complete before the BITWISE_OR reads below.
-      // Drivers without lastProbeStream_ (no probe batches) are skipped:
-      // their flags are all-false from host-synchronized init with no pending
-      // GPU work.
-      std::vector<cuda::stream_ref> probeStreams;
-      if (lastProbeStream_.has_value()) {
-        probeStreams.push_back(lastProbeStream_.value());
-      }
-      for (const auto& peer : peerOperators) {
-        auto* probe = peer->as<CudfHashJoinProbe>();
-        if (probe != nullptr && probe->lastProbeStream_.has_value()) {
-          probeStreams.push_back(probe->lastProbeStream_.value());
-        }
-      }
-      joinPeerStreams(probeStreams, stream);
 
       for (const auto& peer : peerOperators) {
         auto* probe = peer->as<CudfHashJoinProbe>();
@@ -1367,7 +1346,7 @@ CudfHashJoinProbe::leftSemiProjectJoin(
           matchCol->view(), cudf::unary_operator::NOT, stream, tempMrs());
       auto shouldBeNull = cudf::binary_operation(
           notMatch->view(),
-          indeterminateTracker.flags(),
+          indeterminateTracker.flags(stream),
           cudf::binary_operator::BITWISE_AND,
           cudf::data_type{cudf::type_id::BOOL8},
           stream,
@@ -1592,7 +1571,7 @@ RowVectorPtr CudfHashJoinProbe::doGetOutput() {
         if (n == 0) {
           continue;
         }
-        auto flags = rightMatchedFlags_[i].flags();
+        auto flags = rightMatchedFlags_[i].flags(stream);
         // Build a boolean mask: unmatched = NOT(flags)
         auto boolMask = cudf::unary_operation(
             flags, cudf::unary_operator::NOT, stream, tempMrs());
@@ -1704,11 +1683,6 @@ RowVectorPtr CudfHashJoinProbe::doGetOutput() {
       break;
     default:
       VELOX_FAIL("Unsupported join type: ", joinNode_->joinType());
-  }
-
-  // Record probe stream for cross-driver synchronization in noMoreInput().
-  if (joinNode_->isRightJoin() || joinNode_->isFullJoin()) {
-    lastProbeStream_ = stream;
   }
 
   // Release input CudfVector to free GPU memory before creating output.

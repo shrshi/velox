@@ -39,10 +39,7 @@ class CudfJoinMatchTracker {
       rmm::device_async_resource_ref mr);
 
   /// Marks the rows present in matchedIndices as matched. The new flags are
-  /// allocated from mr. flags() is only ordered on the stream of the last
-  /// update() or merge() call; when stream differs from the previous call's
-  /// stream, GPU-side event waits order the read and async free without host
-  /// synchronization.
+  /// allocated from mr.
   void update(
       cudf::column_view matchedIndices,
       cuda::stream_ref stream,
@@ -54,9 +51,8 @@ class CudfJoinMatchTracker {
       cuda::stream_ref stream,
       rmm::device_async_resource_ref mr);
 
-  cudf::column_view flags() const {
-    return flags_->view();
-  }
+  /// Orders reads on stream after the last write and returns a non-owning view.
+  cudf::column_view flags(cuda::stream_ref stream) const;
 
   /// Moves the flags out of the tracker, which must not be used afterwards.
   std::unique_ptr<cudf::column> releaseFlags() {

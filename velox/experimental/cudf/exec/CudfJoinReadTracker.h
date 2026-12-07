@@ -94,10 +94,4 @@ class CudfJoinReadTracker {
   std::vector<ReadStream> readStreams_;
 };
 
-/// Makes stream wait for the work submitted so far on each stream in
-/// probeStreams. Does nothing if probeStreams is empty.
-void joinPeerStreams(
-    const std::vector<cuda::stream_ref>& probeStreams,
-    cuda::stream_ref stream);
-
 } // namespace facebook::velox::cudf_velox

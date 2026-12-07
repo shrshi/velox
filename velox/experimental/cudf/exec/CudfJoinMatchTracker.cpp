@@ -47,21 +47,32 @@ void CudfJoinMatchTracker::merge(
     const CudfJoinMatchTracker& peer,
     cuda::stream_ref stream,
     rmm::device_async_resource_ref mr) {
-  orFlags(peer.flags(), stream, mr);
+  orFlags(peer.flags(stream), stream, mr);
+  if (peer.stream_.get() != stream.get()) {
+    // A peer can release its flags even if a later merge throws.
+    cudf::detail::join_streams(std::span{&stream, 1}, peer.stream_);
+  }
+}
+
+cudf::column_view CudfJoinMatchTracker::flags(cuda::stream_ref stream) const {
+  if (stream.get() != stream_.get()) {
+    cudf::detail::join_streams(std::span{&stream_, 1}, stream);
+  }
+  return flags_->view();
 }
 
 std::unique_ptr<cudf::column> CudfJoinMatchTracker::matchedIndices(
     cuda::stream_ref stream,
     rmm::device_async_resource_ref mr) const {
   return CudfJoinIndices::fromMask(
-      flags(), CudfJoinIndices::MaskType::kTrue, stream, mr);
+      flags(stream), CudfJoinIndices::MaskType::kTrue, stream, mr);
 }
 
 std::unique_ptr<cudf::column> CudfJoinMatchTracker::unmatchedIndices(
     cuda::stream_ref stream,
     rmm::device_async_resource_ref mr) const {
   return CudfJoinIndices::fromMask(
-      flags(), CudfJoinIndices::MaskType::kFalse, stream, mr);
+      flags(stream), CudfJoinIndices::MaskType::kFalse, stream, mr);
 }
 
 std::unique_ptr<cudf::column> CudfJoinMatchTracker::matchedFlags(
@@ -88,12 +99,8 @@ void CudfJoinMatchTracker::orFlags(
     cuda::stream_ref stream,
     rmm::device_async_resource_ref mr) {
   const bool crossStream = stream.get() != stream_.get();
-  if (crossStream) {
-    // Wait for the last write to flags_ before reading it on stream.
-    cudf::detail::join_streams(std::span{&stream_, 1}, stream);
-  }
   auto updatedFlags = cudf::binary_operation(
-      flags_->view(),
+      flags(stream),
       otherFlags,
       cudf::binary_operator::BITWISE_OR,
       cudf::data_type{cudf::type_id::BOOL8},

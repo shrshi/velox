@@ -29,15 +29,9 @@
 #include "velox/exec/tests/utils/PlanBuilder.h"
 #include "velox/type/tests/utils/CustomTypesForTesting.h"
 
-#include <cudf/detail/utilities/stream_pool.hpp>
-
-#include <cuda_runtime.h>
-
 #include <fmt/format.h>
 
 #include <atomic>
-#include <chrono>
-#include <thread>
 
 using namespace facebook::velox;
 using namespace facebook::velox::exec;
@@ -1845,26 +1839,6 @@ TEST_F(CudfNestedLoopJoinTest, earlyCloseWithLimitOnFilteredRightJoin) {
   }
   ASSERT_TRUE(sawCudfProbe);
   ASSERT_LT(probeInputRows, kTotalProbeRows);
-}
-
-TEST_F(CudfNestedLoopJoinTest, readTrackerWaitsForInFlightRead) {
-  auto stream = cudf::detail::global_cuda_stream_pool().get_stream();
-  cudf_velox::CudfJoinReadTracker tracker;
-  std::atomic<bool> completed{false};
-  {
-    auto readGuard = tracker.beginRead(stream);
-    ASSERT_EQ(
-        cudaLaunchHostFunc(
-            stream.get(),
-            [](void* userData) {
-              std::this_thread::sleep_for(std::chrono::milliseconds(50));
-              static_cast<std::atomic<bool>*>(userData)->store(true);
-            },
-            &completed),
-        cudaSuccess);
-  }
-  tracker.waitForCompletion();
-  ASSERT_TRUE(completed.load());
 }
 
 DEBUG_ONLY_TEST_F(CudfNestedLoopJoinTest, closeWaitsWhenBaseCloseThrows) {
