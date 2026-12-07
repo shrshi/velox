@@ -37,6 +37,7 @@
 #include "velox/exec/tests/utils/PlanBuilder.h"
 #include "velox/exec/tests/utils/TaskMonitor.h"
 #include "velox/exec/tests/utils/VectorTestUtil.h"
+#include "velox/exec/trace/TraceCtx.h"
 #include "velox/type/tests/utils/CustomTypesForTesting.h"
 #include "velox/vector/VectorPrinter.h"
 #include "velox/vector/fuzzer/VectorFuzzer.h"
@@ -9777,6 +9778,81 @@ TEST_F(HashJoinTest, mixedGroupedExecution) {
           .numConcurrentSplitGroups(1)
           .countResults(),
       0);
+}
+
+TEST_F(HashJoinTest, closeWaitsWhenBaseCloseThrows) {
+  class ThrowingFinishTraceCtx : public exec::trace::TraceCtx {
+   public:
+    explicit ThrowingFinishTraceCtx(std::atomic<int32_t>& finishCalls)
+        : TraceCtx(false), finishCalls_(finishCalls) {}
+
+    bool shouldTrace(const Operator& op) const override {
+      return op.operatorType() == "CudfHashJoinProbe";
+    }
+
+    std::unique_ptr<exec::trace::TraceInputWriter> createInputTracer(
+        Operator& /*op*/) const override {
+      class Writer : public exec::trace::TraceInputWriter {
+       public:
+        explicit Writer(std::atomic<int32_t>& finishCalls)
+            : finishCalls_(finishCalls) {}
+        bool write(const RowVectorPtr&, ContinueFuture*) override {
+          return false;
+        }
+        void finish() override {
+          ++finishCalls_;
+          VELOX_FAIL("injected trace finish failure");
+        }
+
+       private:
+        std::atomic<int32_t>& finishCalls_;
+      };
+      return std::make_unique<Writer>(finishCalls_);
+    }
+
+   private:
+    std::atomic<int32_t>& finishCalls_;
+  };
+
+  std::vector<RowVectorPtr> probeVectors;
+  for (int32_t b = 0; b < 10; ++b) {
+    auto col =
+        makeFlatVector<int32_t>(200, [b](auto row) { return b * 200 + row; });
+    probeVectors.push_back(makeRowVector({"t_k", "t_v"}, {col, col}));
+  }
+  auto buildCol = makeFlatVector<int32_t>(200, [](auto row) { return row; });
+  auto build = makeRowVector({"u_k", "u_v"}, {buildCol, buildCol});
+  auto planNodeIdGenerator = std::make_shared<core::PlanNodeIdGenerator>();
+  auto plan =
+      PlanBuilder(planNodeIdGenerator)
+          .values(probeVectors)
+          .hashJoin(
+              {"t_k"},
+              {"u_k"},
+              PlanBuilder(planNodeIdGenerator).values({build}).planNode(),
+              "t_v + u_v >= 0",
+              {"t_k", "u_k"},
+              core::JoinType::kRight)
+          .limit(0, 1, false)
+          .planNode();
+
+  std::atomic<int32_t> finishCalls{0};
+  auto queryCtx =
+      core::QueryCtx::Builder()
+          .executor(executor_.get())
+          .traceCtxProvider([&](core::QueryCtx&, const core::PlanFragment&) {
+            return std::make_unique<ThrowingFinishTraceCtx>(finishCalls);
+          })
+          .build();
+
+  VELOX_ASSERT_THROW(
+      AssertQueryBuilder(plan)
+          .config(core::QueryConfig::kQueryTraceEnabled, true)
+          .config(cudf_velox::CudfFromVelox::kGpuBatchSizeRows, "200")
+          .queryCtx(queryCtx)
+          .countResults(),
+      "injected trace finish failure");
+  ASSERT_GT(finishCalls.load(), 0);
 }
 
 } // namespace
