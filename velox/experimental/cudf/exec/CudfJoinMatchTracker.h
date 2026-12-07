@@ -25,8 +25,6 @@
 #include <cuda/stream>
 
 #include <memory>
-#include <optional>
-#include <vector>
 
 namespace facebook::velox::cudf_velox {
 
@@ -86,13 +84,6 @@ class CudfJoinMatchTracker {
       cudf::size_type numRows,
       cuda::stream_ref stream,
       rmm::device_async_resource_ref mr);
-
-  /// Makes stream wait for the work submitted so far on each probe stream that
-  /// is set. Does nothing if none is set. Call before merge() so that stream
-  /// sees the peers' updates, which were made on their probe streams.
-  static void joinPeerStreams(
-      const std::vector<std::optional<cuda::stream_ref>>& probeStreams,
-      cuda::stream_ref stream);
 
  private:
   void orFlags(

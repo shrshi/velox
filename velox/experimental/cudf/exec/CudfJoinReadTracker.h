@@ -34,6 +34,9 @@ class CudfJoinReadTracker {
   /// Records the completion of a stream's reads when destroyed.
   class Read {
    public:
+    Read(CudfJoinReadTracker& tracker, cuda::stream_ref stream)
+        : tracker_(tracker), stream_(stream) {}
+
     Read(const Read&) = delete;
     Read& operator=(const Read&) = delete;
 
@@ -42,11 +45,6 @@ class CudfJoinReadTracker {
     }
 
    private:
-    friend class CudfJoinReadTracker;
-
-    Read(CudfJoinReadTracker& tracker, cuda::stream_ref stream)
-        : tracker_(tracker), stream_(stream) {}
-
     CudfJoinReadTracker& tracker_;
     cuda::stream_ref stream_;
   };
@@ -95,5 +93,11 @@ class CudfJoinReadTracker {
   // linear search is sufficient.
   std::vector<ReadStream> readStreams_;
 };
+
+/// Makes stream wait for the work submitted so far on each stream in
+/// probeStreams. Does nothing if probeStreams is empty.
+void joinPeerStreams(
+    const std::vector<cuda::stream_ref>& probeStreams,
+    cuda::stream_ref stream);
 
 } // namespace facebook::velox::cudf_velox

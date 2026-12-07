@@ -20,7 +20,6 @@
 
 #include <cudf/binaryop.hpp>
 #include <cudf/column/column_factories.hpp>
-#include <cudf/detail/utilities/stream_pool.hpp>
 #include <cudf/scalar/scalar.hpp>
 #include <cudf/search.hpp>
 
@@ -52,14 +51,14 @@ std::unique_ptr<cudf::column> CudfJoinMatchTracker::matchedIndices(
     cuda::stream_ref stream,
     rmm::device_async_resource_ref mr) const {
   return CudfJoinIndices::fromMask(
-      flags(), CudfJoinIndices::MaskType::kMatched, stream, mr);
+      flags(), CudfJoinIndices::MaskType::kTrue, stream, mr);
 }
 
 std::unique_ptr<cudf::column> CudfJoinMatchTracker::unmatchedIndices(
     cuda::stream_ref stream,
     rmm::device_async_resource_ref mr) const {
   return CudfJoinIndices::fromMask(
-      flags(), CudfJoinIndices::MaskType::kUnmatched, stream, mr);
+      flags(), CudfJoinIndices::MaskType::kFalse, stream, mr);
 }
 
 std::unique_ptr<cudf::column> CudfJoinMatchTracker::matchedFlags(
@@ -79,20 +78,6 @@ std::unique_ptr<cudf::column> CudfJoinMatchTracker::allFalseFlags(
   auto falseScalar = cudf::numeric_scalar<bool>(false, true, stream, tempMrs());
   return cudf::make_column_from_scalar(
       falseScalar, numRows, stream, withTempMr(mr));
-}
-
-void CudfJoinMatchTracker::joinPeerStreams(
-    const std::vector<std::optional<cuda::stream_ref>>& probeStreams,
-    cuda::stream_ref stream) {
-  std::vector<cuda::stream_ref> inputStreams;
-  for (const auto& probeStream : probeStreams) {
-    if (probeStream.has_value()) {
-      inputStreams.push_back(probeStream.value());
-    }
-  }
-  if (!inputStreams.empty()) {
-    cudf::detail::join_streams(inputStreams, stream);
-  }
 }
 
 void CudfJoinMatchTracker::orFlags(

@@ -36,9 +36,9 @@ namespace facebook::velox::cudf_velox {
 /// and consume.
 class CudfJoinIndices {
  public:
-  /// Selects whether fromMask() keeps rows where the mask is true (kMatched)
-  /// or where the mask is false (kUnmatched).
-  enum class MaskType { kMatched, kUnmatched };
+  /// Selects whether fromMask() keeps rows where the mask is true (kTrue) or
+  /// where the mask is false (kFalse).
+  enum class MaskType { kTrue, kFalse };
 
   /// Returns the INT32 column [0, 1, ..., numRows - 1].
   static std::unique_ptr<cudf::column> sequence(

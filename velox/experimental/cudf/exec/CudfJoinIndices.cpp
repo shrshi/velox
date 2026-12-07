@@ -45,7 +45,7 @@ std::unique_ptr<cudf::column> CudfJoinIndices::fromMask(
     rmm::device_async_resource_ref mr) {
   auto seq = sequence(mask.size(), stream, get_temp_mr());
 
-  auto indicesTable = maskType == MaskType::kMatched
+  auto indicesTable = maskType == MaskType::kTrue
       ? cudf::apply_retention_mask(
             cudf::table_view{{seq->view()}}, mask, stream, withTempMr(mr))
       : cudf::apply_deletion_mask(

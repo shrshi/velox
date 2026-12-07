@@ -16,6 +16,8 @@
 
 #include "velox/experimental/cudf/exec/CudfJoinReadTracker.h"
 
+#include <cudf/detail/utilities/stream_pool.hpp>
+
 #include <algorithm>
 
 namespace facebook::velox::cudf_velox {
@@ -81,6 +83,14 @@ void CudfJoinReadTracker::waitForCompletion() {
   }
   readStreams_.clear();
   buildReadyEvent_.reset();
+}
+
+void joinPeerStreams(
+    const std::vector<cuda::stream_ref>& probeStreams,
+    cuda::stream_ref stream) {
+  if (!probeStreams.empty()) {
+    cudf::detail::join_streams(probeStreams, stream);
+  }
 }
 
 } // namespace facebook::velox::cudf_velox

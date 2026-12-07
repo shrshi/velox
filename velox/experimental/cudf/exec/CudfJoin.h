@@ -95,15 +95,6 @@ struct CudfJoinOutputLayout {
       cudf::size_type numRows,
       cuda::stream_ref stream) const;
 
-  /// Wraps a join output table of size rows in a CudfVector. Returns nullptr if
-  /// size is 0.
-  static RowVectorPtr makeOutput(
-      memory::MemoryPool* pool,
-      const RowTypePtr& outputType,
-      vector_size_t size,
-      std::unique_ptr<cudf::table> table,
-      cuda::stream_ref stream);
-
   /// Read-only access to the probe-side projections, for call sites that
   /// copy from column_views instead of moving gathered columns.
   const std::vector<IdentityProjection>& probeProjections() const {
@@ -135,5 +126,14 @@ struct CudfJoinOutputLayout {
 cudf::table_view makeExtendedTableView(
     cudf::table_view originalView,
     std::vector<ColumnOrView>& precomputedColumns);
+
+/// Wraps a join output table of size rows in a CudfVector. Returns nullptr if
+/// size is 0.
+RowVectorPtr makeJoinOutput(
+    memory::MemoryPool* pool,
+    const RowTypePtr& outputType,
+    vector_size_t size,
+    std::unique_ptr<cudf::table> table,
+    cuda::stream_ref stream);
 
 } // namespace facebook::velox::cudf_velox
