@@ -45,13 +45,15 @@ class CudfJoinMatchTracker {
       cuda::stream_ref stream,
       rmm::device_async_resource_ref mr);
 
-  /// Marks the rows matched in peer as matched, like update().
+  /// Marks the rows matched in peer as matched. The caller can destroy peer
+  /// after merge() returns without synchronizing stream.
   void merge(
       const CudfJoinMatchTracker& peer,
       cuda::stream_ref stream,
       rmm::device_async_resource_ref mr);
 
   /// Orders reads on stream after the last write and returns a non-owning view.
+  /// The caller must order those reads before replacing or freeing the flags.
   cudf::column_view flags(cuda::stream_ref stream) const;
 
   /// Moves the flags out of the tracker, which must not be used afterwards.

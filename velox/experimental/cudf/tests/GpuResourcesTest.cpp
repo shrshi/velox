@@ -29,6 +29,8 @@
 
 #include <cuda_runtime.h>
 
+#include <folly/ScopeGuard.h>
+
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -42,21 +44,25 @@ using namespace facebook::velox::exec::test;
 namespace facebook::velox::cudf_velox {
 namespace {
 
+cudaError_t markCompleteAfterDelay(
+    cuda::stream_ref stream,
+    std::atomic<bool>& completed) {
+  return cudaLaunchHostFunc(
+      stream.get(),
+      [](void* userData) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        static_cast<std::atomic<bool>*>(userData)->store(true);
+      },
+      &completed);
+}
+
 TEST(CudfJoinReadTrackerTest, waitsForInFlightRead) {
   auto stream = cudfGlobalStreamPool().get_stream();
   CudfJoinReadTracker tracker;
   std::atomic<bool> completed{false};
   {
     auto readGuard = tracker.beginRead(stream);
-    ASSERT_EQ(
-        cudaLaunchHostFunc(
-            stream.get(),
-            [](void* userData) {
-              std::this_thread::sleep_for(std::chrono::milliseconds(50));
-              static_cast<std::atomic<bool>*>(userData)->store(true);
-            },
-            &completed),
-        cudaSuccess);
+    ASSERT_EQ(markCompleteAfterDelay(stream, completed), cudaSuccess);
   }
   tracker.waitForCompletion();
   EXPECT_TRUE(completed.load());
@@ -110,7 +116,7 @@ class GpuResourcesTest : public OperatorTestBase {
   std::string savedOutputMemoryResource_;
 };
 
-TEST_F(GpuResourcesTest, releasePeerAfterCrossStreamMerge) {
+TEST_F(GpuResourcesTest, crossStreamMergeOrdersPeerReadAndFree) {
   registerCudf();
   auto& pool = cudfGlobalStreamPool();
   auto mergeStream = pool.get_stream();
@@ -120,11 +126,24 @@ TEST_F(GpuResourcesTest, releasePeerAfterCrossStreamMerge) {
   }
   auto mr = rmm::mr::get_current_device_resource_ref();
   CudfJoinMatchTracker tracker(512, mergeStream, mr);
-  {
-    CudfJoinMatchTracker peer(512, peerStream, mr);
+  CudfJoinMatchTracker peer(512, peerStream, mr);
+  // Initialize the OR kernel and allocator before delaying either stream.
+  peerStream.sync();
+  tracker.merge(peer, mergeStream, mr);
+  mergeStream.sync();
+  for (bool delayPeer : {true, false}) {
+    SCOPED_TRACE(delayPeer ? "peer write before OR" : "OR before peer free");
+    auto producer = delayPeer ? peerStream : mergeStream;
+    auto consumer = delayPeer ? mergeStream : peerStream;
+    std::atomic<bool> completed{false};
+    ASSERT_EQ(markCompleteAfterDelay(producer, completed), cudaSuccess);
+    SCOPE_EXIT {
+      producer.sync(); // Keep completed alive even if the wait is missing.
+    };
     tracker.merge(peer, mergeStream, mr);
-  } // Release the peer before synchronizing the merge stream.
-  EXPECT_EQ(tracker.unmatchedIndices(mergeStream, mr)->size(), 512);
+    consumer.sync();
+    EXPECT_TRUE(completed.load());
+  }
 }
 
 TEST_F(GpuResourcesTest, allocatedBytesWithoutCudf) {

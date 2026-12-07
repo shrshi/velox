@@ -49,7 +49,7 @@ void CudfJoinMatchTracker::merge(
     rmm::device_async_resource_ref mr) {
   orFlags(peer.flags(stream), stream, mr);
   if (peer.stream_.get() != stream.get()) {
-    // A peer can release its flags even if a later merge throws.
+    // Order the free on the peer's allocation stream after the OR reads it.
     cudf::detail::join_streams(std::span{&stream, 1}, peer.stream_);
   }
 }
