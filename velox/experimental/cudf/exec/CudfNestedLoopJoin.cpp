@@ -26,6 +26,7 @@
 #include "velox/experimental/cudf/expression/AstExpressionUtils.h"
 #include "velox/experimental/cudf/expression/PrecomputeInstruction.h"
 
+#include "velox/common/testutil/TestValue.h"
 #include "velox/exec/Task.h"
 #include "velox/expression/ExprOptimizer.h"
 #include "velox/type/TypeUtil.h"
@@ -225,6 +226,9 @@ void CudfNestedLoopJoinProbe::doClose() {
     closeError = std::current_exception();
   }
   readTracker_.waitForCompletion();
+  common::testutil::TestValue::adjust(
+      "facebook::velox::cudf_velox::CudfNestedLoopJoinProbe::doClose::afterWaitForCompletion",
+      this);
   buildData_.reset();
   probeMatchedFlags_.reset();
   buildMatchedFlags_.reset();

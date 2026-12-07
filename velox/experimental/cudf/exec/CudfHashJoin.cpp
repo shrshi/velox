@@ -25,6 +25,7 @@
 #include "velox/experimental/cudf/expression/AstExpressionUtils.h"
 #include "velox/experimental/cudf/expression/ExpressionEvaluator.h"
 
+#include "velox/common/testutil/TestValue.h"
 #include "velox/core/PlanNode.h"
 #include "velox/exec/Task.h" // NOLINT(misc-unused-headers)
 #include "velox/expression/ExprOptimizer.h"
@@ -96,6 +97,9 @@ void CudfHashJoinProbe::doClose() {
     closeError = std::current_exception();
   }
   readTracker_.waitForCompletion();
+  common::testutil::TestValue::adjust(
+      "facebook::velox::cudf_velox::CudfHashJoinProbe::doClose::afterWaitForCompletion",
+      this);
   filterEvaluator_.reset();
   scalars_.clear();
   tree_ = {};
