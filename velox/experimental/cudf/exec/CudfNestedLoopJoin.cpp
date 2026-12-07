@@ -316,6 +316,10 @@ void CudfNestedLoopJoinProbe::doNoMoreInput() {
       buildMatchedFlags_->merge(
           *probe->buildMatchedFlags_, stream, get_temp_mr());
     }
+    // Drain the merged flags before SCOPE_EXIT releases peers (whose doClose()
+    // frees their buildMatchedFlags_) and before emitBuildMismatchRows() reads
+    // buildMatchedFlags_ on a new pool stream.
+    stream.sync();
   }
 }
 

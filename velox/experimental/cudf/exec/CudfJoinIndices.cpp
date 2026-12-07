@@ -67,14 +67,14 @@ CudfJoinIndices::filter(
     cudf::table_view right,
     cudf::column_view leftIndices,
     cudf::column_view rightIndices,
-    const cudf::ast::expression& filter,
+    const cudf::ast::expression& predicate,
     cuda::stream_ref stream) {
   return cudf::filter_join_indices(
       left,
       right,
       leftIndices,
       rightIndices,
-      filter,
+      predicate,
       cudf::join_kind::INNER_JOIN,
       std::nullopt,
       stream,

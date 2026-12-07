@@ -84,6 +84,12 @@ void CudfJoinMatchTracker::orFlags(
     cudf::column_view otherFlags,
     cuda::stream_ref stream,
     rmm::device_async_resource_ref mr) {
+  const bool crossStream = stream.get() != stream_.get();
+  if (crossStream) {
+    // Ensure the last write to flags_ on stream_ has finished before reading
+    // flags_ on stream.
+    stream_.sync();
+  }
   auto updatedFlags = cudf::binary_operation(
       flags_->view(),
       otherFlags,
@@ -94,7 +100,7 @@ void CudfJoinMatchTracker::orFlags(
   // binary_operation is async on `stream`; the old column destructs via
   // cudaFreeAsync on its allocation stream (`stream_`), so if the streams
   // differ the free can race the kernel. Drain `stream` before replacing it.
-  if (stream.get() != stream_.get()) {
+  if (crossStream) {
     stream.sync();
   }
   flags_ = std::move(updatedFlags);

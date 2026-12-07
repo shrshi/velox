@@ -604,7 +604,7 @@ DEBUG_ONLY_TEST_F(HashJoinTest, releasesBatchedBuildInputsIncrementally) {
   EXPECT_EQ(retainedInputBatches, std::vector<size_t>({2, 1, 0}));
 }
 
-TEST_F(HashJoinTest, closeWaitsWhenBaseCloseThrows) {
+DEBUG_ONLY_TEST_F(HashJoinTest, closeWaitsWhenBaseCloseThrows) {
   std::atomic<int32_t> waitCalls{0};
   SCOPED_TESTVALUE_SET(
       "facebook::velox::cudf_velox::CudfHashJoinProbe::doClose::afterWaitForCompletion",
@@ -651,9 +651,7 @@ TEST_F(HashJoinTest, closeWaitsWhenBaseCloseThrows) {
           .countResults(),
       "injected trace finish failure");
   ASSERT_GT(finishCalls.load(), 0);
-#ifndef NDEBUG
   ASSERT_GT(waitCalls.load(), 0);
-#endif
 }
 
 TEST_P(MultiThreadedHashJoinTest, normalizedKey) {
