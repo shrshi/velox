@@ -20,8 +20,11 @@
 
 #include <cudf/binaryop.hpp>
 #include <cudf/column/column_factories.hpp>
+#include <cudf/detail/utilities/stream_pool.hpp>
 #include <cudf/scalar/scalar.hpp>
 #include <cudf/search.hpp>
+
+#include <span>
 
 namespace facebook::velox::cudf_velox {
 
@@ -86,12 +89,8 @@ void CudfJoinMatchTracker::orFlags(
     rmm::device_async_resource_ref mr) {
   const bool crossStream = stream.get() != stream_.get();
   if (crossStream) {
-    if (!event_) {
-      event_ = std::make_unique<CudaEvent>(cudaEventDisableTiming);
-    }
-    // Order the read on `stream` after the last write to `flags_` on `stream_`.
-    event_->recordFrom(stream_);
-    event_->waitOn(stream);
+    // Wait for the last write to flags_ before reading it on stream.
+    cudf::detail::join_streams(std::span{&stream_, 1}, stream);
   }
   auto updatedFlags = cudf::binary_operation(
       flags_->view(),
@@ -100,12 +99,10 @@ void CudfJoinMatchTracker::orFlags(
       cudf::data_type{cudf::type_id::BOOL8},
       stream,
       withTempMr(mr));
-  // binary_operation is async on `stream`; the old column destructs via
-  // cudaFreeAsync on its allocation stream (`stream_`), so if the streams
-  // differ, order the free on `stream_` after the kernel on `stream`.
   if (crossStream) {
-    event_->recordFrom(stream);
-    event_->waitOn(stream_);
+    // Free the old flags on their allocation stream only after the OR reads
+    // them.
+    cudf::detail::join_streams(std::span{&stream, 1}, stream_);
   }
   flags_ = std::move(updatedFlags);
   stream_ = stream;

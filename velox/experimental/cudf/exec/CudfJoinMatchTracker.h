@@ -16,8 +16,6 @@
 
 #pragma once
 
-#include "velox/experimental/cudf/exec/Utilities.h"
-
 #include <cudf/column/column.hpp>
 #include <cudf/column/column_view.hpp>
 #include <cudf/types.hpp>
@@ -99,8 +97,6 @@ class CudfJoinMatchTracker {
   // Both the allocation stream of flags_ and the stream of the last pending
   // write to it.
   cuda::stream_ref stream_;
-  // Lazily created for cross-stream GPU-side ordering in orFlags().
-  std::unique_ptr<CudaEvent> event_;
 };
 
 } // namespace facebook::velox::cudf_velox
