@@ -86,9 +86,12 @@ void CudfJoinMatchTracker::orFlags(
     rmm::device_async_resource_ref mr) {
   const bool crossStream = stream.get() != stream_.get();
   if (crossStream) {
-    // Ensure the last write to flags_ on stream_ has finished before reading
-    // flags_ on stream.
-    stream_.sync();
+    if (!event_) {
+      event_ = std::make_unique<CudaEvent>(cudaEventDisableTiming);
+    }
+    // Order the read on `stream` after the last write to `flags_` on `stream_`.
+    event_->recordFrom(stream_);
+    event_->waitOn(stream);
   }
   auto updatedFlags = cudf::binary_operation(
       flags_->view(),
@@ -99,9 +102,10 @@ void CudfJoinMatchTracker::orFlags(
       withTempMr(mr));
   // binary_operation is async on `stream`; the old column destructs via
   // cudaFreeAsync on its allocation stream (`stream_`), so if the streams
-  // differ the free can race the kernel. Drain `stream` before replacing it.
+  // differ, order the free on `stream_` after the kernel on `stream`.
   if (crossStream) {
-    stream.sync();
+    event_->recordFrom(stream);
+    event_->waitOn(stream_);
   }
   flags_ = std::move(updatedFlags);
   stream_ = stream;
