@@ -29,7 +29,7 @@ CudfJoinMatchTracker::CudfJoinMatchTracker(
     cudf::size_type numRows,
     cuda::stream_ref stream,
     rmm::device_async_resource_ref mr)
-    : flags_(allFalseFlags(numRows, stream, mr)) {}
+    : flags_(allFalseFlags(numRows, stream, mr)), stream_(stream) {}
 
 void CudfJoinMatchTracker::update(
     cudf::column_view matchedIndices,
@@ -92,10 +92,13 @@ void CudfJoinMatchTracker::orFlags(
       stream,
       withTempMr(mr));
   // binary_operation is async on `stream`; the old column destructs via
-  // cudaFreeAsync on its allocation stream (not `stream`), so the free
-  // can race the kernel. Drain `stream` before the move-assign.
-  stream.sync();
+  // cudaFreeAsync on its allocation stream (`stream_`), so if the streams
+  // differ the free can race the kernel. Drain `stream` before replacing it.
+  if (stream.get() != stream_.get()) {
+    stream.sync();
+  }
   flags_ = std::move(updatedFlags);
+  stream_ = stream;
 }
 
 } // namespace facebook::velox::cudf_velox

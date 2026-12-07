@@ -39,8 +39,8 @@ class CudfJoinMatchTracker {
       rmm::device_async_resource_ref mr);
 
   /// Marks the rows present in matchedIndices as matched. The new flags are
-  /// allocated from mr. Synchronizes stream before replacing the old flags,
-  /// which may have been allocated on another stream.
+  /// allocated from mr. Synchronizes stream before replacing the old flags if
+  /// they were allocated on another stream.
   void update(
       cudf::column_view matchedIndices,
       cuda::stream_ref stream,
@@ -92,6 +92,7 @@ class CudfJoinMatchTracker {
       rmm::device_async_resource_ref mr);
 
   std::unique_ptr<cudf::column> flags_;
+  cuda::stream_ref stream_;
 };
 
 } // namespace facebook::velox::cudf_velox
