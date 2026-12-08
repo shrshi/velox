@@ -59,28 +59,6 @@ std::unique_ptr<cudf::table> castDecimalColumnsToVeloxTypes(
     cuda::stream_ref stream,
     rmm::device_async_resource_ref mr);
 
-/// Returns the cuDF TIMESTAMP unit configured by CudfConfig::timestampUnit.
-cudf::type_id constantTimestampType();
-
-/// Recursively converts each TIMESTAMP leaf (excluding TIMESTAMP_DAYS / DATE)
-/// to 'targetType' and floors it to 'precision' (3 = ms, 6 = us, 9 = ns) when
-/// 'precision' is coarser than both the leaf's source unit and 'targetType'.
-std::unique_ptr<cudf::column> normalizeTimestampColumn(
-    std::unique_ptr<cudf::column> column,
-    cudf::data_type targetType,
-    uint8_t precision,
-    cuda::stream_ref stream,
-    rmm::device_async_resource_ref mr);
-
-/// Non-owning counterpart to normalizeTimestampColumn. Returns nullptr if no
-/// TIMESTAMP leaf requires casting or flooring.
-std::unique_ptr<cudf::column> normalizeTimestampColumnView(
-    cudf::column_view column,
-    cudf::data_type targetType,
-    uint8_t precision,
-    cuda::stream_ref stream,
-    rmm::device_async_resource_ref mr);
-
 class CudfSplitReader : public NvtxHelper {
  public:
   CudfSplitReader(
