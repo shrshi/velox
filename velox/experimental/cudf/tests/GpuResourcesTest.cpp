@@ -29,13 +29,12 @@
 
 #include <cuda_runtime.h>
 
-#include <folly/ScopeGuard.h>
-
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <future>
+#include <latch>
 #include <string>
-#include <thread>
 #include <vector>
 
 using namespace facebook::velox;
@@ -44,29 +43,56 @@ using namespace facebook::velox::exec::test;
 namespace facebook::velox::cudf_velox {
 namespace {
 
-cudaError_t markCompleteAfterDelay(
-    cuda::stream_ref stream,
-    std::atomic<bool>& completed) {
-  return cudaLaunchHostFunc(
-      stream.get(),
-      [](void* userData) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        static_cast<std::atomic<bool>*>(userData)->store(true);
-      },
-      &completed);
-}
+class StreamGate {
+ public:
+  explicit StreamGate(cuda::stream_ref stream) : stream_(stream) {}
+
+  cudaError_t block() {
+    return cudaLaunchHostFunc(
+        stream_.get(),
+        [](void* data) { static_cast<std::atomic<bool>*>(data)->wait(false); },
+        &released_);
+  }
+
+  template <typename Wait>
+  void expectBlocked(Wait wait) {
+    std::latch started{1};
+    auto waiter = std::async(std::launch::async, [&] {
+      started.count_down();
+      wait();
+    });
+    started.wait();
+    EXPECT_EQ(
+        waiter.wait_for(std::chrono::milliseconds(100)),
+        std::future_status::timeout);
+    release();
+    waiter.get();
+  }
+
+  ~StreamGate() {
+    release();
+    stream_.sync(); // The callback must finish before released_ is destroyed.
+  }
+
+ private:
+  void release() {
+    released_.store(true);
+    released_.notify_one();
+  }
+
+  cuda::stream_ref stream_;
+  std::atomic<bool> released_{false};
+};
 
 TEST(CudfJoinReadTrackerTest, waitsForInFlightRead) {
   auto stream = cudfGlobalStreamPool().get_stream();
   CudfJoinReadTracker tracker;
-  std::atomic<bool> completed{false};
+  StreamGate gate(stream);
   {
     auto readGuard = tracker.beginRead(stream);
-    ASSERT_EQ(markCompleteAfterDelay(stream, completed), cudaSuccess);
+    ASSERT_EQ(gate.block(), cudaSuccess);
   }
-  tracker.waitForCompletion();
-  EXPECT_TRUE(completed.load());
-  stream.sync(); // Keep completed alive until the callback returns on failure.
+  gate.expectBlocked([&] { tracker.waitForCompletion(); });
 }
 
 constexpr int64_t kAllocSize = 8 << 20; // 8MB.
@@ -135,14 +161,12 @@ TEST_F(GpuResourcesTest, crossStreamMergeOrdersPeerReadAndFree) {
     SCOPED_TRACE(delayPeer ? "peer write before OR" : "OR before peer free");
     auto producer = delayPeer ? peerStream : mergeStream;
     auto consumer = delayPeer ? mergeStream : peerStream;
-    std::atomic<bool> completed{false};
-    ASSERT_EQ(markCompleteAfterDelay(producer, completed), cudaSuccess);
-    SCOPE_EXIT {
-      producer.sync(); // Keep completed alive even if the wait is missing.
-    };
-    tracker.merge(peer, mergeStream, mr);
-    consumer.sync();
-    EXPECT_TRUE(completed.load());
+    StreamGate gate(producer);
+    ASSERT_EQ(gate.block(), cudaSuccess);
+    gate.expectBlocked([&] {
+      tracker.merge(peer, mergeStream, mr);
+      consumer.sync();
+    });
   }
 }
 
