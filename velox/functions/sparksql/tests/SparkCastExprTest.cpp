@@ -286,91 +286,29 @@ class SparkCastExprTest : public functions::test::CastBaseTest {
     testDecimalToIntegralCasts<int8_t>();
   }
 
-  void testDecimalToString() {
-    testCast(
-        makeFlatVector<int64_t>(
-            {100, 1230, 12345, 0, -100, -1230, -12345}, DECIMAL(10, 2)),
-        makeFlatVector<std::string>(
-            {"1.00", "12.30", "123.45", "0.00", "-1.00", "-12.30", "-123.45"}));
+  // Casts 'input' to VARCHAR with each Spark cast under both session ANSI
+  // values.
+  void testDecimalToString(
+      const VectorPtr& input,
+      const VectorPtr& plain,
+      const VectorPtr& scientific) {
+    for (const bool ansiEnabled : {false, true}) {
+      SCOPED_TRACE(fmt::format("ANSI: {}", ansiEnabled));
+      setAnsiSupport(ansiEnabled);
+      testCast(input, ansiEnabled ? plain : scientific, /*isTryCast=*/false);
+      testCast(input, plain, /*isTryCast=*/true);
+      assertEqualVectors(
+          plain, evaluateCastModeSpecialForm(kSparkAnsiCast, VARCHAR(), input));
+      assertEqualVectors(
+          scientific,
+          evaluateCastModeSpecialForm(kSparkLegacyCast, VARCHAR(), input));
+    }
+  }
 
-    testCast(
-        makeFlatVector<int64_t>(
-            {100000, 123000, 123450, 0, -100000, -123000, -123450},
-            DECIMAL(10, 3)),
-        makeFlatVector<std::string>(
-            {"100.000",
-             "123.000",
-             "123.450",
-             "0.000",
-             "-100.000",
-             "-123.000",
-             "-123.450"}));
-
-    testCast(
-        makeFlatVector<int128_t>(
-            {HugeInt::build(0, 10000000000),
-             HugeInt::build(0, 12300000000),
-             HugeInt::build(0, 12345000000),
-             HugeInt::build(0, 0),
-             HugeInt::build(0, 55),
-             HugeInt::build(0, 1),
-             -HugeInt::build(0, 3),
-             -HugeInt::build(0, 10000000000),
-             -HugeInt::build(0, 12300000000),
-             -HugeInt::build(0, 12345000000)},
-            DECIMAL(20, 10)),
-        makeFlatVector<std::string>(
-            {"1.0000000000",
-             "1.2300000000",
-             "1.2345000000",
-             "0E-10",
-             "5.5E-9",
-             "1E-10",
-             "-3E-10",
-             "-1.0000000000",
-             "-1.2300000000",
-             "-1.2345000000"}));
-
-    testCast(
-        makeFlatVector<int64_t>({100, 200, 300}, DECIMAL(10, 0)),
-        makeFlatVector<std::string>({"100", "200", "300"}));
-
-    testCast(
-        makeFlatVector<int64_t>(
-            {0, 12, 55, 120, 1200, -3, -12, -120}, DECIMAL(10, 8)),
-        makeFlatVector<std::string>(
-            {"0E-8",
-             "1.2E-7",
-             "5.5E-7",
-             "0.00000120",
-             "0.00001200",
-             "-3E-8",
-             "-1.2E-7",
-             "-0.00000120"}));
-
-    testCast(
-        makeNullableFlatVector<int64_t>(
-            {100, std::nullopt, 1230, std::nullopt}, DECIMAL(10, 2)),
-        makeNullableFlatVector<std::string>(
-            {"1.00", std::nullopt, "12.30", std::nullopt}));
-
-    // Keep one non-scientific long-decimal baseline for larger magnitudes.
-    testCast(
-        makeNullableFlatVector<int128_t>(
-            {DecimalUtil::kLongDecimalMin,
-             0,
-             DecimalUtil::kLongDecimalMax,
-             HugeInt::build(0xFFFFFFFFFFFFFFFFull, 0xFFFFFFFFFFFFFFFFull),
-             HugeInt::build(0xffff, 0xffffffffffffffff),
-             std::nullopt},
-            DECIMAL(38, 5)),
-        makeNullableFlatVector<std::string>(
-            {"-999999999999999999999999999999999.99999",
-             "0.00000",
-             "999999999999999999999999999999999.99999",
-             "-0.00001",
-             "12089258196146291747.06175",
-             std::nullopt}));
+  // Casts 'input' to VARCHAR with each Spark cast, all of which must return
+  // 'expected'.
+  void testDecimalToString(const VectorPtr& input, const VectorPtr& expected) {
+    testDecimalToString(input, expected, expected);
   }
 
   template <typename T>
@@ -588,9 +526,6 @@ class SparkCastExprTest : public functions::test::CastBaseTest {
         makeFlatVector<Timestamp>({Timestamp(1577836800, 0)}, TIMESTAMP_UTC()));
 
     // Timezone must not affect the result.
-    SCOPE_EXIT {
-      setTimezone("");
-    };
     setTimezone("America/Los_Angeles");
     testCast(
         makeFlatVector<int32_t>({18262}, DATE()),
@@ -608,9 +543,6 @@ class SparkCastExprTest : public functions::test::CastBaseTest {
         makeFlatVector<int32_t>({0}, DATE()));
 
     // Kolkata (UTC+5:30) would shift -19800s to day 0; UTC gives day -1.
-    SCOPE_EXIT {
-      setTimezone("");
-    };
     setTimezone("Asia/Kolkata");
     testCast(
         makeFlatVector<Timestamp>({Timestamp(-19800, 0)}, TIMESTAMP_UTC()),
@@ -833,9 +765,6 @@ class SparkCastExprTest : public functions::test::CastBaseTest {
             TIMESTAMP_UTC()));
 
     // Session timezone does not affect TIMESTAMP_UTC.
-    SCOPE_EXIT {
-      setTimezone("");
-    };
     setTimezone("Asia/Shanghai");
     testCast(
         makeNullableFlatVector<std::string>(
@@ -1886,6 +1815,113 @@ TEST_F(SparkCastExprTest, legacyCastModeIgnoresSessionAnsiOn) {
   assertEqualVectors(expected, result);
 }
 
+TEST_F(SparkCastExprTest, decimalToString) {
+  testDecimalToString(
+      makeFlatVector<int64_t>(
+          {100, 1230, 12345, 0, -100, -1230, -12345}, DECIMAL(10, 2)),
+      makeFlatVector<std::string>(
+          {"1.00", "12.30", "123.45", "0.00", "-1.00", "-12.30", "-123.45"}));
+
+  testDecimalToString(
+      makeFlatVector<int64_t>(
+          {100000, 123000, 123450, 0, -100000, -123000, -123450},
+          DECIMAL(10, 3)),
+      makeFlatVector<std::string>(
+          {"100.000",
+           "123.000",
+           "123.450",
+           "0.000",
+           "-100.000",
+           "-123.000",
+           "-123.450"}));
+
+  testDecimalToString(
+      makeFlatVector<int128_t>(
+          {HugeInt::build(0, 10000000000),
+           HugeInt::build(0, 12300000000),
+           HugeInt::build(0, 12345000000),
+           HugeInt::build(0, 0),
+           HugeInt::build(0, 55),
+           HugeInt::build(0, 1),
+           -HugeInt::build(0, 3),
+           -HugeInt::build(0, 10000000000),
+           -HugeInt::build(0, 12300000000),
+           -HugeInt::build(0, 12345000000)},
+          DECIMAL(20, 10)),
+      makeFlatVector<std::string>(
+          {"1.0000000000",
+           "1.2300000000",
+           "1.2345000000",
+           "0.0000000000",
+           "0.0000000055",
+           "0.0000000001",
+           "-0.0000000003",
+           "-1.0000000000",
+           "-1.2300000000",
+           "-1.2345000000"}),
+      makeFlatVector<std::string>(
+          {"1.0000000000",
+           "1.2300000000",
+           "1.2345000000",
+           "0E-10",
+           "5.5E-9",
+           "1E-10",
+           "-3E-10",
+           "-1.0000000000",
+           "-1.2300000000",
+           "-1.2345000000"}));
+
+  testDecimalToString(
+      makeFlatVector<int64_t>({100, 200, 300}, DECIMAL(10, 0)),
+      makeFlatVector<std::string>({"100", "200", "300"}));
+
+  testDecimalToString(
+      makeFlatVector<int64_t>(
+          {0, 12, 55, 120, 1200, -3, -12, -120}, DECIMAL(10, 8)),
+      makeFlatVector<std::string>(
+          {"0.00000000",
+           "0.00000012",
+           "0.00000055",
+           "0.00000120",
+           "0.00001200",
+           "-0.00000003",
+           "-0.00000012",
+           "-0.00000120"}),
+      makeFlatVector<std::string>(
+          {"0E-8",
+           "1.2E-7",
+           "5.5E-7",
+           "0.00000120",
+           "0.00001200",
+           "-3E-8",
+           "-1.2E-7",
+           "-0.00000120"}));
+
+  testDecimalToString(
+      makeNullableFlatVector<int64_t>(
+          {100, std::nullopt, 1230, std::nullopt}, DECIMAL(10, 2)),
+      makeNullableFlatVector<std::string>(
+          {"1.00", std::nullopt, "12.30", std::nullopt}));
+
+  // Keep one non-scientific long-decimal baseline for larger magnitudes.
+  testDecimalToString(
+      makeNullableFlatVector<int128_t>(
+          {DecimalUtil::kLongDecimalMin,
+           0,
+           DecimalUtil::kLongDecimalMax,
+           HugeInt::build(0xFFFFFFFFFFFFFFFFull, 0xFFFFFFFFFFFFFFFFull),
+           HugeInt::build(0xffff, 0xffffffffffffffff),
+           std::nullopt},
+          DECIMAL(38, 5)),
+      makeNullableFlatVector<std::string>(
+          {"-999999999999999999999999999999999.99999",
+           "0.00000",
+           "999999999999999999999999999999999.99999",
+           "-0.00001",
+           "12089258196146291747.06175",
+           std::nullopt}));
+}
+
 // ============================================================================
 // ANSI ON Tests
 // ============================================================================
@@ -1912,10 +1948,6 @@ TEST_F(SparkCastExprTestAnsiOn, integerToBinary) {
 
 TEST_F(SparkCastExprTestAnsiOn, bigIntToBinary) {
   testBigIntToBinary();
-}
-
-TEST_F(SparkCastExprTestAnsiOn, decimalToString) {
-  testDecimalToString();
 }
 
 TEST_F(SparkCastExprTestAnsiOn, decimalToIntegral) {
@@ -2460,10 +2492,6 @@ TEST_F(SparkCastExprTestAnsiOff, decimalToFloat) {
   testDecimalToFloatCasts<double>();
 }
 
-TEST_F(SparkCastExprTestAnsiOff, decimalToString) {
-  testDecimalToString();
-}
-
 TEST_F(SparkCastExprTestAnsiOff, floatToTimestamp) {
   testFloatToTimestamp();
 
@@ -2899,9 +2927,6 @@ TEST_F(SparkCastExprTestAnsiOff, timestampToTimestampUtc) {
 
   // America/Los_Angeles (PST = UTC-8): 2020-01-01 00:00:00 UTC
   // → local 2019-12-31 16:00:00 → stored as epoch 1577808000.
-  SCOPE_EXIT {
-    setTimezone("");
-  };
   setTimezone("America/Los_Angeles");
   testCast(
       makeFlatVector<Timestamp>({Timestamp(1'577'836'800, 0)}, TIMESTAMP()),
@@ -2917,9 +2942,6 @@ TEST_F(SparkCastExprTestAnsiOff, timestampToTimestampUtc) {
 }
 
 TEST_F(SparkCastExprTestAnsiOn, timestampToTimestampUtc) {
-  SCOPE_EXIT {
-    setTimezone("");
-  };
   setTimezone("America/Los_Angeles");
   testCast(
       makeFlatVector<Timestamp>({Timestamp(1'577'836'800, 0)}, TIMESTAMP()),
@@ -2941,9 +2963,6 @@ TEST_F(SparkCastExprTestAnsiOff, timestampUtcToTimestamp) {
 
   // America/Los_Angeles (PST = UTC-8): stored epoch 1577808000
   // → local 2019-12-31 16:00:00 → UTC 2020-01-01 00:00:00 = epoch 1577836800.
-  SCOPE_EXIT {
-    setTimezone("");
-  };
   setTimezone("America/Los_Angeles");
   testCast(
       makeFlatVector<Timestamp>({Timestamp(1'577'808'000, 0)}, TIMESTAMP_UTC()),
@@ -2958,9 +2977,6 @@ TEST_F(SparkCastExprTestAnsiOff, timestampUtcToTimestamp) {
 }
 
 TEST_F(SparkCastExprTestAnsiOn, timestampUtcToTimestamp) {
-  SCOPE_EXIT {
-    setTimezone("");
-  };
   setTimezone("America/Los_Angeles");
   testCast(
       makeFlatVector<Timestamp>({Timestamp(1'577'808'000, 0)}, TIMESTAMP_UTC()),
@@ -2973,9 +2989,6 @@ TEST_F(SparkCastExprTestAnsiOff, timestampUtcToTimestampDSTGap) {
   // 1941-12-25 in Hong Kong: clocks jumped from HKWT (UTC+8) to JST (UTC+9),
   // making midnight nonexistent. Spark adjusts to 00:30:00 JST, which is
   // 1941-12-24 15:30:00 UTC.
-  SCOPE_EXIT {
-    setTimezone("");
-  };
   setTimezone("Asia/Hong_Kong");
   testCast(
       makeFlatVector<Timestamp>({Timestamp(-884'217'600, 0)}, TIMESTAMP_UTC()),
@@ -2983,9 +2996,6 @@ TEST_F(SparkCastExprTestAnsiOff, timestampUtcToTimestampDSTGap) {
 }
 
 TEST_F(SparkCastExprTestAnsiOn, timestampUtcToTimestampDSTGap) {
-  SCOPE_EXIT {
-    setTimezone("");
-  };
   setTimezone("Asia/Hong_Kong");
   testCast(
       makeFlatVector<Timestamp>({Timestamp(-884'217'600, 0)}, TIMESTAMP_UTC()),
@@ -3559,6 +3569,134 @@ TEST_F(SparkCastExprTestAnsiOn, tryCastNumericToIntegralOverflow) {
   // try_cast returns null on overflow regardless of the ANSI mode setting.
   testTryCast<int32_t, int8_t>("tinyint", {256}, {std::nullopt});
   testTryCast<float, int32_t>("integer", {3.0e10f}, {std::nullopt});
+}
+
+TEST_F(SparkCastExprTestAnsiOn, castDecimalToIntegralOverflow) {
+  // Casts that overflow the target integral type throw under ANSI mode.
+  testThrow<int64_t>(
+      DECIMAL(9, 0),
+      SMALLINT(),
+      {999'999'999},
+      "Cannot cast DECIMAL(9, 0) '999999999' to SMALLINT. Out of bounds.");
+  testThrow<int64_t>(
+      DECIMAL(3, 0),
+      TINYINT(),
+      {-129},
+      "Cannot cast DECIMAL(3, 0) '-129' to TINYINT. Out of bounds.");
+  testThrow<int64_t>(
+      DECIMAL(10, 0),
+      INTEGER(),
+      {2'147'483'648},
+      "Cannot cast DECIMAL(10, 0) '2147483648' to INTEGER. Out of bounds.");
+  testThrow<int128_t>(
+      DECIMAL(19, 0),
+      BIGINT(),
+      {static_cast<int128_t>(std::numeric_limits<int64_t>::max()) + 1},
+      "Cannot cast DECIMAL(19, 0) '9223372036854775808' to BIGINT. Out of bounds.");
+  testThrow<int128_t>(
+      DECIMAL(20, 0),
+      BIGINT(),
+      {static_cast<int128_t>(std::numeric_limits<int64_t>::min()) - 1},
+      "Cannot cast DECIMAL(20, 0) '-9223372036854775809' to BIGINT. Out of bounds.");
+
+  // Scaled values are truncated toward zero before the range check.
+  testThrow<int64_t>(
+      DECIMAL(7, 2),
+      SMALLINT(),
+      {3'276'800},
+      "Cannot cast DECIMAL(7, 2) '32768.00' to SMALLINT. Out of bounds.");
+  testThrow<int128_t>(
+      DECIMAL(20, 2),
+      TINYINT(),
+      {12'800},
+      "Cannot cast DECIMAL(20, 2) '128.00' to TINYINT. Out of bounds.");
+  testCast(
+      makeFlatVector<int64_t>({3'276'799, -3'276'899}, DECIMAL(7, 2)),
+      makeFlatVector<int16_t>({32'767, -32'768}));
+  testCast(
+      makeFlatVector<int128_t>({12'799, -12'899}, DECIMAL(20, 2)),
+      makeFlatVector<int8_t>({127, -128}));
+
+  // Precision > 18: Velox truncates the exact value, so 127.999999999999999999
+  // casts to 127. Spark converts it to DOUBLE first, which rounds to 128.0 and
+  // throws. See the note in conversion.rst.
+  const int128_t kScale18 = 1'000'000'000'000'000'000;
+  testCast(
+      makeFlatVector<int128_t>(
+          {128 * kScale18 - 1, -129 * kScale18 + 1}, DECIMAL(21, 18)),
+      makeFlatVector<int8_t>({127, -128}));
+}
+
+TEST_F(SparkCastExprTestAnsiOn, tryCastDecimalToIntegralOverflow) {
+  // try_cast returns null on overflow and truncates in-range values.
+  testTryCast<int64_t, int16_t>(
+      "smallint",
+      {999'999'999, 3'276'800, 3'276'799},
+      {std::nullopt, std::nullopt, 32'767},
+      DECIMAL(9, 2));
+  testTryCast<int128_t, int64_t>(
+      "bigint",
+      {static_cast<int128_t>(std::numeric_limits<int64_t>::max()) + 1},
+      {std::nullopt},
+      DECIMAL(19, 0));
+}
+
+TEST_F(SparkCastExprTest, ansiCastModeDecimalToIntegralOverflow) {
+  setAnsiSupport(false);
+
+  VELOX_ASSERT_THROW(
+      evaluateCastModeSpecialForm(
+          kSparkAnsiCast,
+          SMALLINT(),
+          makeFlatVector<int64_t>({999'999'999}, DECIMAL(9, 0))),
+      "Cannot cast DECIMAL(9, 0) '999999999' to SMALLINT. Out of bounds.");
+}
+
+TEST_F(SparkCastExprTest, doubleToRealOutOfRange) {
+  // try_cast narrows double to float like Spark's Java (float) cast: it rounds
+  // to the nearest float, so out-of-range values become +/-Infinity instead
+  // of NULL. Values less than half an ulp above FLT_MAX round to FLT_MAX.
+  const auto doubleInfinity = std::numeric_limits<double>::infinity();
+  const auto doubleNan = std::numeric_limits<double>::quiet_NaN();
+  const auto floatMax = std::numeric_limits<float>::max();
+  // FLT_MAX plus half an ulp; ties round to even, which is Infinity.
+  const double halfUlpAboveFloatMax = 3.4028235677973366E38;
+  const std::vector<std::optional<double>> input = {
+      1.7E308,
+      -1.7E308,
+      3.5E38,
+      3.4028235E38,
+      -3.4028235E38,
+      3.4028235677973362E38,
+      halfUlpAboveFloatMax,
+      -halfUlpAboveFloatMax,
+      doubleInfinity,
+      -doubleInfinity,
+      doubleNan,
+      1.5};
+  const std::vector<std::optional<float>> expected = {
+      kInf,
+      -kInf,
+      kInf,
+      floatMax,
+      -floatMax,
+      floatMax,
+      kInf,
+      -kInf,
+      kInf,
+      -kInf,
+      kNan,
+      1.5f};
+
+  testTryCast<double, float>("real", input, expected);
+}
+
+TEST_F(SparkCastExprTestAnsiOff, castDecimalToIntegralOverflow) {
+  // Casts that overflow the target integral type wrap when ANSI mode is
+  // disabled.
+  testCast<int64_t, int16_t>(
+      "smallint", {999'999'999}, {-13'825}, DECIMAL(9, 0));
+  testCast<int64_t, int16_t>("smallint", {3'276'800}, {-32'768}, DECIMAL(7, 2));
 }
 
 TEST_F(SparkCastExprTestAnsiOff, castNumericToIntegralOverflow) {
