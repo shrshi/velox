@@ -247,11 +247,6 @@ class CudfNestedLoopJoinProbe : public CudfOperatorBase {
   ContinueFuture peerFuture_{ContinueFuture::makeEmpty()};
   bool buildMismatchEmitted_{false};
 
-  // Last CUDA stream used for probing, needed for join_streams in
-  // noMoreInput() to ensure GPU-side ordering before the cross-peer
-  // buildMatchedFlags_ merge (right/full join only).
-  std::optional<cuda::stream_ref> lastProbeStream_;
-
   // Streams that read buildData_/buildPrecomputed_/scalars_/tree_/
   // filterEvaluator_/buildMatchedFlags_ in doGetOutput(). doClose() host-waits
   // for them before releasing that state.

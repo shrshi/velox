@@ -36,9 +36,9 @@ namespace facebook::velox::cudf_velox {
 /// and consume.
 class CudfJoinIndices {
  public:
-  /// Selects whether fromMask() keeps rows where the mask is true (kMatched)
-  /// or where the mask is false (kUnmatched).
-  enum class MaskType { kMatched, kUnmatched };
+  /// Selects whether fromMask() keeps rows where the mask is true (kTrue) or
+  /// where the mask is false (kFalse).
+  enum class MaskType { kTrue, kFalse };
 
   /// Returns the INT32 column [0, 1, ..., numRows - 1].
   static std::unique_ptr<cudf::column> sequence(
@@ -58,8 +58,9 @@ class CudfJoinIndices {
   static cudf::column_view view(
       const rmm::device_uvector<cudf::size_type>& indices);
 
-  /// Keeps the (leftIndices[i], rightIndices[i]) pairs for which filter is true
-  /// on rows of left and right (cudf::filter_join_indices with INNER_JOIN).
+  /// Keeps the (leftIndices[i], rightIndices[i]) pairs for which predicate is
+  /// true on rows of left and right (cudf::filter_join_indices with
+  /// INNER_JOIN). Returned index buffers are allocated from get_temp_mr().
   static std::pair<
       std::unique_ptr<rmm::device_uvector<cudf::size_type>>,
       std::unique_ptr<rmm::device_uvector<cudf::size_type>>>
@@ -68,7 +69,7 @@ class CudfJoinIndices {
       cudf::table_view right,
       cudf::column_view leftIndices,
       cudf::column_view rightIndices,
-      const cudf::ast::expression& filter,
+      const cudf::ast::expression& predicate,
       cuda::stream_ref stream);
 };
 

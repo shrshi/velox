@@ -25,8 +25,6 @@
 #include <cuda/stream>
 
 #include <memory>
-#include <optional>
-#include <vector>
 
 namespace facebook::velox::cudf_velox {
 
@@ -41,22 +39,22 @@ class CudfJoinMatchTracker {
       rmm::device_async_resource_ref mr);
 
   /// Marks the rows present in matchedIndices as matched. The new flags are
-  /// allocated from mr. Synchronizes stream before replacing the old flags,
-  /// which may have been allocated on another stream.
+  /// allocated from mr.
   void update(
       cudf::column_view matchedIndices,
       cuda::stream_ref stream,
       rmm::device_async_resource_ref mr);
 
-  /// Marks the rows matched in peer as matched, like update().
+  /// Marks the rows matched in peer as matched. The caller can destroy peer
+  /// after merge() returns without synchronizing stream.
   void merge(
       const CudfJoinMatchTracker& peer,
       cuda::stream_ref stream,
       rmm::device_async_resource_ref mr);
 
-  cudf::column_view flags() const {
-    return flags_->view();
-  }
+  /// Orders reads on stream after the last write and returns a non-owning view.
+  /// The caller must order those reads before replacing or freeing the flags.
+  cudf::column_view flags(cuda::stream_ref stream) const;
 
   /// Moves the flags out of the tracker, which must not be used afterwards.
   std::unique_ptr<cudf::column> releaseFlags() {
@@ -87,13 +85,6 @@ class CudfJoinMatchTracker {
       cuda::stream_ref stream,
       rmm::device_async_resource_ref mr);
 
-  /// Makes stream wait for the work submitted so far on each probe stream that
-  /// is set. Does nothing if none is set. Call before merge() so that stream
-  /// sees the peers' updates, which were made on their probe streams.
-  static void joinPeerStreams(
-      const std::vector<std::optional<cuda::stream_ref>>& probeStreams,
-      cuda::stream_ref stream);
-
  private:
   void orFlags(
       cudf::column_view otherFlags,
@@ -101,6 +92,9 @@ class CudfJoinMatchTracker {
       rmm::device_async_resource_ref mr);
 
   std::unique_ptr<cudf::column> flags_;
+  // Both the allocation stream of flags_ and the stream of the last pending
+  // write to it.
+  cuda::stream_ref stream_;
 };
 
 } // namespace facebook::velox::cudf_velox

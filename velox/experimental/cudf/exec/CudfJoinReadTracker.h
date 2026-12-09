@@ -34,6 +34,9 @@ class CudfJoinReadTracker {
   /// Records the completion of a stream's reads when destroyed.
   class Read {
    public:
+    Read(CudfJoinReadTracker& tracker, cuda::stream_ref stream)
+        : tracker_(tracker), stream_(stream) {}
+
     Read(const Read&) = delete;
     Read& operator=(const Read&) = delete;
 
@@ -42,11 +45,6 @@ class CudfJoinReadTracker {
     }
 
    private:
-    friend class CudfJoinReadTracker;
-
-    Read(CudfJoinReadTracker& tracker, cuda::stream_ref stream)
-        : tracker_(tracker), stream_(stream) {}
-
     CudfJoinReadTracker& tracker_;
     cuda::stream_ref stream_;
   };

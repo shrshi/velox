@@ -188,15 +188,6 @@ class CudfHashJoinProbe : public CudfOperatorBase {
   // emits. This value is set true only for that driver. See noMoreInput
   bool isLastDriver_{false};
 
-  /// CUDA stream used during the last getOutput() probe operation. Set only
-  /// for right/full joins, and only for drivers that process at least one probe
-  /// batch. Used in noMoreInput() to synchronize GPU streams across drivers
-  /// before combining rightMatchedFlags_. Drivers with no probe input are safe
-  /// to skip: the driver loop guarantees all addInput batches are consumed by
-  /// getOutput() before noMoreInput() fires, and unset flags remain in their
-  /// host-synchronized all-false init state with no pending GPU work.
-  std::optional<cuda::stream_ref> lastProbeStream_;
-
   /// Streams that read hashObject_, rightMatchedFlags_, scalars_, tree_, or
   /// filterEvaluator_. Waited for before isFinished()/doClose() release them.
   CudfJoinReadTracker readTracker_;

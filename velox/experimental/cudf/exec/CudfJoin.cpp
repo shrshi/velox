@@ -200,19 +200,6 @@ void CudfJoinOutputLayout::fillNullBuildColumns(
   fillNullColumns(buildProjections_, buildType_, outCols, numRows, stream);
 }
 
-RowVectorPtr CudfJoinOutputLayout::makeOutput(
-    memory::MemoryPool* pool,
-    const RowTypePtr& outputType,
-    vector_size_t size,
-    std::unique_ptr<cudf::table> table,
-    cuda::stream_ref stream) {
-  if (size == 0) {
-    return nullptr;
-  }
-  return std::make_shared<CudfVector>(
-      pool, outputType, size, std::move(table), stream);
-}
-
 cudf::table_view makeExtendedTableView(
     cudf::table_view originalView,
     std::vector<ColumnOrView>& precomputedColumns) {
@@ -229,6 +216,19 @@ cudf::table_view makeExtendedTableView(
     allViews.push_back(asView(column));
   }
   return cudf::table_view(allViews);
+}
+
+RowVectorPtr makeJoinOutput(
+    memory::MemoryPool* pool,
+    const RowTypePtr& outputType,
+    vector_size_t size,
+    std::unique_ptr<cudf::table> table,
+    cuda::stream_ref stream) {
+  if (size == 0) {
+    return nullptr;
+  }
+  return std::make_shared<CudfVector>(
+      pool, outputType, size, std::move(table), stream);
 }
 
 } // namespace facebook::velox::cudf_velox
