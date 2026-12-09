@@ -29,6 +29,7 @@
 #include "velox/vector/ComplexVector.h"
 #include "velox/vector/DictionaryVector.h"
 #include "velox/vector/FlatVector.h"
+#include "velox/vector/LazyVector.h"
 #include "velox/vector/VectorTypeUtils.h"
 #include "velox/vector/arrow/Abi.h"
 
@@ -1708,22 +1709,23 @@ bool isFlattenedComplex(const BaseVector& vec, const ArrowOptions& options) {
   }
 }
 
-// Returns a flat vector of 'size' rows, whose row 'i' of 'rows' is row
-// 'indices[i]' of 'vec', and whose other rows are null. It decodes and copies
-// only these rows of 'vec', and only the elements of their arrays and maps. So
-// it reads no row under a null struct, whose indices are undefined. Unlike a
-// dictionary over 'vec', it does not validate the other rows either.
+// Returns a flat vector of 'size' rows where selected row 'i' is copied from
+// 'vec[indices ? indices[i] : i]' and unselected rows are null. Decodes only
+// referenced rows so children under a null struct are never read.
 VectorPtr flattenRows(
     const BaseVector& vec,
     vector_size_t size,
     const SelectivityVector& rows,
     const vector_size_t* indices,
     memory::MemoryPool* pool) {
+  auto indexAt = [indices](vector_size_t row) {
+    return indices ? indices[row] : row;
+  };
   SelectivityVector rowsToDecode(vec.size(), false);
   rows.applyToSelected(
-      [&](vector_size_t row) { rowsToDecode.setValid(indices[row], true); });
+      [&](vector_size_t row) { rowsToDecode.setValid(indexAt(row), true); });
   rowsToDecode.updateBounds();
-  DecodedVector decoded(vec, rowsToDecode);
+  DecodedVector decoded(vec, rowsToDecode, false);
 
   auto nulls = allocateNulls(size, pool, bits::kNull);
   auto baseIndices = allocateIndices(size, pool);
@@ -1731,17 +1733,36 @@ VectorPtr flattenRows(
   auto* rawBaseIndices = baseIndices->asMutable<vector_size_t>();
   SelectivityVector nonNullRows(size, false);
   rows.applyToSelected([&](vector_size_t row) {
-    if (!decoded.isNullAt(indices[row])) {
+    const auto srcRow = indexAt(row);
+    if (!decoded.isNullAt(srcRow)) {
       bits::clearNull(rawNulls, row);
-      rawBaseIndices[row] = decoded.index(indices[row]);
+      rawBaseIndices[row] = decoded.index(srcRow);
       nonNullRows.setValid(row, true);
     }
   });
   nonNullRows.updateBounds();
 
   const auto& base = *decoded.base();
-  // The base of a scalar is flat or constant. A null constant of a complex
-  // type has no base, but then every row is null.
+  if (base.encoding() == VectorEncoding::Simple::LAZY) {
+    const auto& lazy = *base.asUnchecked<LazyVector>();
+    if (!lazy.isLoaded()) {
+      SelectivityVector lazyRows(lazy.size(), false);
+      nonNullRows.applyToSelected([&](vector_size_t row) {
+        lazyRows.setValid(rawBaseIndices[row], true);
+      });
+      lazyRows.updateBounds();
+      std::vector<vector_size_t> rowNumbers;
+      rowNumbers.reserve(lazyRows.countSelected());
+      lazyRows.applyToSelected(
+          [&](vector_size_t row) { rowNumbers.push_back(row); });
+      lazy.load(rowNumbers, nullptr);
+    }
+    return flattenRows(
+        *lazy.loadedVector(), size, nonNullRows, rawBaseIndices, pool);
+  }
+
+  // Scalar bases are flat or constant; constant bases (including null complex
+  // constants) are handled here too.
   if (vec.type()->isPrimitiveType() || base.isConstantEncoding()) {
     auto flat = BaseVector::create(vec.type(), size, pool);
     if (nonNullRows.hasSelections()) {
@@ -1751,64 +1772,74 @@ VectorPtr flattenRows(
     return flat;
   }
 
-  if (vec.typeKind() == TypeKind::ROW) {
-    std::vector<VectorPtr> children;
-    for (const auto& child : base.asUnchecked<RowVector>()->children()) {
-      children.push_back(
-          flattenRows(*child, size, nonNullRows, rawBaseIndices, pool));
+  switch (base.encoding()) {
+    case VectorEncoding::Simple::ROW: {
+      std::vector<VectorPtr> children;
+      for (const auto& child : base.asUnchecked<RowVector>()->children()) {
+        VELOX_CHECK_NOT_NULL(child);
+        children.push_back(
+            flattenRows(*child, size, nonNullRows, rawBaseIndices, pool));
+      }
+      return std::make_shared<RowVector>(
+          pool, vec.type(), nulls, size, std::move(children));
     }
-    return std::make_shared<RowVector>(
-        pool, vec.type(), nulls, size, std::move(children));
-  }
+    case VectorEncoding::Simple::ARRAY:
+    case VectorEncoding::Simple::MAP: {
+      // Copy the elements of the rows, one after the other.
+      const auto& arrays = *base.asUnchecked<ArrayVectorBase>();
+      auto offsets = allocateOffsets(size, pool);
+      auto sizes = allocateSizes(size, pool);
+      auto* rawOffsets = offsets->asMutable<vector_size_t>();
+      auto* rawSizes = sizes->asMutable<vector_size_t>();
+      vector_size_t numElements = 0;
+      for (vector_size_t row = 0; row < size; ++row) {
+        rawOffsets[row] = numElements;
+        if (nonNullRows.isValid(row)) {
+          rawSizes[row] = arrays.sizeAt(rawBaseIndices[row]);
+          numElements = checkedPlus(numElements, rawSizes[row]);
+        }
+      }
+      auto elementIndices = allocateIndices(numElements, pool);
+      auto* rawElementIndices = elementIndices->asMutable<vector_size_t>();
+      nonNullRows.applyToSelected([&](vector_size_t row) {
+        std::iota(
+            rawElementIndices + rawOffsets[row],
+            rawElementIndices + rawOffsets[row] + rawSizes[row],
+            arrays.offsetAt(rawBaseIndices[row]));
+      });
+      const SelectivityVector allElements(numElements);
+      auto flattenElements = [&](const BaseVector& elements) {
+        return flattenRows(
+            elements, numElements, allElements, rawElementIndices, pool);
+      };
 
-  // Copy the elements of the rows, one after the other.
-  const auto& arrays = *base.asUnchecked<ArrayVectorBase>();
-  auto offsets = allocateOffsets(size, pool);
-  auto sizes = allocateSizes(size, pool);
-  auto* rawOffsets = offsets->asMutable<vector_size_t>();
-  auto* rawSizes = sizes->asMutable<vector_size_t>();
-  vector_size_t numElements = 0;
-  for (vector_size_t row = 0; row < size; ++row) {
-    rawOffsets[row] = numElements;
-    if (nonNullRows.isValid(row)) {
-      rawSizes[row] = arrays.sizeAt(rawBaseIndices[row]);
-      numElements = checkedPlus(numElements, rawSizes[row]);
+      if (base.encoding() == VectorEncoding::Simple::ARRAY) {
+        return std::make_shared<ArrayVector>(
+            pool,
+            vec.type(),
+            nulls,
+            size,
+            offsets,
+            sizes,
+            flattenElements(*base.asUnchecked<ArrayVector>()->elements()));
+      }
+      const auto& maps = *base.asUnchecked<MapVector>();
+      return std::make_shared<MapVector>(
+          pool,
+          vec.type(),
+          nulls,
+          size,
+          offsets,
+          sizes,
+          flattenElements(*maps.mapKeys()),
+          flattenElements(*maps.mapValues()));
     }
+    default:
+      VELOX_NYI(
+          "Conversion of {} of {} is not supported yet.",
+          base.encoding(),
+          base.typeKind());
   }
-  auto elementIndices = allocateIndices(numElements, pool);
-  auto* rawElementIndices = elementIndices->asMutable<vector_size_t>();
-  nonNullRows.applyToSelected([&](vector_size_t row) {
-    std::iota(
-        rawElementIndices + rawOffsets[row],
-        rawElementIndices + rawOffsets[row] + rawSizes[row],
-        arrays.offsetAt(rawBaseIndices[row]));
-  });
-  const SelectivityVector allElements(numElements);
-  auto flattenElements = [&](const BaseVector& elements) {
-    return flattenRows(
-        elements, numElements, allElements, rawElementIndices, pool);
-  };
-
-  if (vec.typeKind() == TypeKind::ARRAY) {
-    return std::make_shared<ArrayVector>(
-        pool,
-        vec.type(),
-        nulls,
-        size,
-        offsets,
-        sizes,
-        flattenElements(*base.asUnchecked<ArrayVector>()->elements()));
-  }
-  const auto& maps = *base.asUnchecked<MapVector>();
-  return std::make_shared<MapVector>(
-      pool,
-      vec.type(),
-      nulls,
-      size,
-      offsets,
-      sizes,
-      flattenElements(*maps.mapKeys()),
-      flattenElements(*maps.mapValues()));
 }
 
 void exportToArrowImpl(
@@ -1819,26 +1850,31 @@ void exportToArrowImpl(
     memory::MemoryPool* pool,
     const BufferPtr& parentNulls) {
   if (isFlattenedComplex(vec, options)) {
-    // Copy the rows the export reads: the selected rows outside a null struct.
+    // Copy the selected rows outside a null struct in selection order.
     const auto* rawParentNulls =
         parentNulls ? parentNulls->as<uint64_t>() : nullptr;
-    SelectivityVector rowsToCopy(vec.size(), false);
-    rows.apply([&](vector_size_t row) {
-      if (!isNull(rawParentNulls, row)) {
-        rowsToCopy.setValid(row, true);
+    const auto count = rows.count();
+    SelectivityVector rowsToCopy(count, false);
+    BufferPtr indices;
+    vector_size_t* rawIndices = nullptr;
+    if (rows.changed()) {
+      indices = allocateIndices(count, pool);
+      rawIndices = indices->asMutable<vector_size_t>();
+    }
+    vector_size_t outRow = 0;
+    rows.apply([&](vector_size_t srcRow) {
+      if (!isNull(rawParentNulls, srcRow)) {
+        rowsToCopy.setValid(outRow, true);
+        if (rawIndices) {
+          rawIndices[outRow] = srcRow;
+        }
       }
+      ++outRow;
     });
     rowsToCopy.updateBounds();
-    auto identity = allocateIndices(vec.size(), pool);
-    auto* rawIdentity = identity->asMutable<vector_size_t>();
-    std::iota(rawIdentity, rawIdentity + vec.size(), 0);
+    auto flat = flattenRows(vec, count, rowsToCopy, rawIndices, pool);
     exportToArrowImpl(
-        *flattenRows(vec, vec.size(), rowsToCopy, rawIdentity, pool),
-        rows,
-        options,
-        out,
-        pool,
-        parentNulls);
+        *flat, Selection(flat->size()), options, out, pool, nullptr);
     return;
   }
   auto holder = std::make_unique<VeloxToArrowBridgeHolder>();
@@ -2111,6 +2147,80 @@ TypePtr importFromArrowImpl(
       "Unable to convert '{}' ArrowSchema format type to Velox.", format);
 }
 
+void exportFlatSchema(
+    const TypePtr& type,
+    ArrowSchema& arrowSchema,
+    const ArrowOptions& options) {
+  arrowSchema.name = nullptr;
+  arrowSchema.metadata = nullptr;
+  arrowSchema.flags = ARROW_FLAG_NULLABLE;
+
+  auto bridgeHolder = std::make_unique<VeloxToArrowSchemaBridgeHolder>();
+  arrowSchema.format =
+      exportArrowFormatStr(type, options, bridgeHolder->formatBuffer);
+  arrowSchema.dictionary = nullptr;
+  if (type->equivalent(*TIMESTAMP_UTC())) {
+    bridgeHolder->metadataBuffer = timestampUtcMetadataBlob();
+    arrowSchema.metadata = bridgeHolder->metadataBuffer.data();
+  }
+
+  switch (type->kind()) {
+    case TypeKind::MAP: {
+      VELOX_DCHECK_EQ(type->size(), 2);
+      auto child = std::make_unique<ArrowSchema>();
+      exportFlatSchema(
+          ROW({"key", "value"}, {type->childAt(0), type->childAt(1)}),
+          *child,
+          options);
+      child->name = "entries";
+      clearNullableFlag(child->flags);
+      clearNullableFlag(child->children[0]->flags);
+      bridgeHolder->setChildAtIndex(0, std::move(child), arrowSchema);
+      break;
+    }
+    case TypeKind::ARRAY: {
+      auto child = std::make_unique<ArrowSchema>();
+      exportFlatSchema(type->childAt(0), *child, options);
+      child->name = "item";
+      bridgeHolder->setChildAtIndex(0, std::move(child), arrowSchema);
+      break;
+    }
+    case TypeKind::ROW: {
+      const auto rowType = std::static_pointer_cast<const RowType>(type);
+      const auto numChildren = rowType->size();
+      bridgeHolder->childrenRaw.resize(numChildren);
+      bridgeHolder->childrenOwned.resize(numChildren);
+      bridgeHolder->rowType = rowType;
+      arrowSchema.children = bridgeHolder->childrenRaw.data();
+      arrowSchema.n_children = numChildren;
+
+      for (size_t i = 0; i < numChildren; ++i) {
+        try {
+          auto& currentSchema = bridgeHolder->childrenOwned[i];
+          currentSchema = std::make_unique<ArrowSchema>();
+          exportFlatSchema(rowType->childAt(i), *currentSchema, options);
+          currentSchema->name = bridgeHolder->rowType->nameOf(i).data();
+          arrowSchema.children[i] = currentSchema.get();
+        } catch (const VeloxException&) {
+          for (size_t j = 0; j < i; ++j) {
+            arrowSchema.children[j]->release(arrowSchema.children[j]);
+          }
+          throw;
+        }
+      }
+      break;
+    }
+    default:
+      VELOX_DCHECK_EQ(type->size(), 0);
+      arrowSchema.n_children = 0;
+      arrowSchema.children = nullptr;
+      break;
+  }
+
+  arrowSchema.release = releaseArrowSchema;
+  arrowSchema.private_data = bridgeHolder.release();
+}
+
 } // namespace
 
 void exportToArrow(
@@ -2127,19 +2237,7 @@ void exportToArrow(
     ArrowSchema& arrowSchema,
     const ArrowOptions& options) {
   if (isFlattenedComplex(*vec, options)) {
-    // The data is flat throughout, so its schema is that of the base with every
-    // encoding flattened. A null constant has no base: use an empty vector of
-    // its type.
-    auto flatOptions = options;
-    flatOptions.flattenDictionary = true;
-    flatOptions.flattenConstant = true;
-    const auto& base = BaseVector::wrappedVectorShared(vec);
-    exportToArrow(
-        base->isConstantEncoding()
-            ? BaseVector::create(vec->type(), 0, vec->pool())
-            : base,
-        arrowSchema,
-        flatOptions);
+    exportFlatSchema(vec->type(), arrowSchema, options);
     return;
   }
 
@@ -2220,6 +2318,9 @@ void exportToArrow(
     }
 
     if (type->kind() == TypeKind::MAP) {
+      if (vec->encoding() != VectorEncoding::Simple::MAP) {
+        VELOX_NYI("{} cannot be exported to Arrow yet.", vec->encoding());
+      }
       // Need to wrap the key and value types in a struct type.
       VELOX_DCHECK_EQ(type->size(), 2);
       auto child = std::make_unique<ArrowSchema>();
@@ -2239,6 +2340,9 @@ void exportToArrow(
       bridgeHolder->setChildAtIndex(0, std::move(child), arrowSchema);
 
     } else if (type->kind() == TypeKind::ARRAY) {
+      if (vec->encoding() != VectorEncoding::Simple::ARRAY) {
+        VELOX_NYI("{} cannot be exported to Arrow yet.", vec->encoding());
+      }
       auto child = std::make_unique<ArrowSchema>();
       auto& arrays = *vec->asUnchecked<ArrayVector>();
       exportToArrow(arrays.elements(), *child, options);
@@ -2247,6 +2351,9 @@ void exportToArrow(
       bridgeHolder->setChildAtIndex(0, std::move(child), arrowSchema);
 
     } else if (type->kind() == TypeKind::ROW) {
+      if (vec->encoding() != VectorEncoding::Simple::ROW) {
+        VELOX_NYI("{} cannot be exported to Arrow yet.", vec->encoding());
+      }
       auto& rows = *vec->asUnchecked<RowVector>();
       auto numChildren = rows.childrenSize();
       bridgeHolder->childrenRaw.resize(numChildren);
@@ -2274,7 +2381,9 @@ void exportToArrow(
         try {
           auto& currentSchema = bridgeHolder->childrenOwned[i];
           currentSchema = std::make_unique<ArrowSchema>();
-          exportToArrow(rows.childAt(i), *currentSchema, options);
+          const auto& child = rows.childAt(i);
+          VELOX_CHECK_NOT_NULL(child);
+          exportToArrow(child, *currentSchema, options);
           currentSchema->name = bridgeHolder->rowType->nameOf(i).data();
           arrowSchema.children[i] = currentSchema.get();
         } catch (const VeloxException&) {

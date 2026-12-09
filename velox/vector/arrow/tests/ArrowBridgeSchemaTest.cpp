@@ -388,6 +388,83 @@ TEST_F(ArrowBridgeSchemaExportTest, constant) {
   arrowSchema.release(&arrowSchema);
 }
 
+TEST_F(ArrowBridgeSchemaExportTest, flattenedComplexSchema) {
+  // Unloaded LazyVector complex child under a flattened struct must not be
+  // loaded or downcast during schema export.
+  bool loaded = false;
+  auto lazyArray = std::make_shared<LazyVector>(
+      pool(),
+      ARRAY(BIGINT()),
+      3,
+      std::make_unique<SimpleVectorLoader>([&](RowSet) -> VectorPtr {
+        loaded = true;
+        return makeArrayVectorFromJson<int64_t>({"[1]", "[2]", "[3]"});
+      }));
+  auto rowWithLazy = makeRowVector({lazyArray});
+  {
+    ArrowSchema arrowSchema;
+    velox::exportToArrow(
+        wrapInDictionary(makeIndices({2, 0, 1}), rowWithLazy),
+        arrowSchema,
+        ArrowOptions{.flattenDictionary = true});
+    EXPECT_FALSE(loaded);
+    EXPECT_EQ(*rowWithLazy->type(), *importFromArrow(arrowSchema));
+    arrowSchema.release(&arrowSchema);
+  }
+  {
+    ArrowSchema arrowSchema;
+    velox::exportToArrow(
+        BaseVector::wrapInConstant(3, 0, rowWithLazy),
+        arrowSchema,
+        ArrowOptions{.flattenConstant = true});
+    EXPECT_FALSE(loaded);
+    EXPECT_EQ(*rowWithLazy->type(), *importFromArrow(arrowSchema));
+    arrowSchema.release(&arrowSchema);
+  }
+
+  // ConstantVector<UNKNOWN> child under a flattened struct exports cleanly.
+  auto rowWithUnknown =
+      makeRowVector({BaseVector::createNullConstant(UNKNOWN(), 3, pool())});
+  {
+    ArrowSchema arrowSchema;
+    velox::exportToArrow(
+        wrapInDictionary(makeIndices({0, 1, 2}), rowWithUnknown),
+        arrowSchema,
+        ArrowOptions{.flattenDictionary = true});
+    EXPECT_EQ(*rowWithUnknown->type(), *importFromArrow(arrowSchema));
+    arrowSchema.release(&arrowSchema);
+  }
+  {
+    ArrowSchema arrowSchema;
+    velox::exportToArrow(
+        BaseVector::wrapInConstant(3, 0, rowWithUnknown),
+        arrowSchema,
+        ArrowOptions{.flattenConstant = true});
+    EXPECT_EQ(*rowWithUnknown->type(), *importFromArrow(arrowSchema));
+    arrowSchema.release(&arrowSchema);
+  }
+
+  // Unsupported FlatMapVector encoding throws cleanly instead of downcasting.
+  auto flatMap = makeFlatMapVectorFromJson<int32_t, int64_t>({"{1: 10}", "{}"});
+  ArrowSchema arrowSchema;
+  VELOX_ASSERT_THROW(
+      velox::exportToArrow(flatMap, arrowSchema),
+      "FLAT_MAP cannot be exported to Arrow yet.");
+  VELOX_ASSERT_THROW(
+      velox::exportToArrow(
+          wrapInDictionary(makeIndices({0, 1}), flatMap), arrowSchema),
+      "FLAT_MAP cannot be exported to Arrow yet.");
+
+  // Unsupported OPAQUE type throws cleanly during flattened schema export.
+  auto opaque = BaseVector::create(OPAQUE<int>(), 2, pool());
+  VELOX_ASSERT_THROW(
+      velox::exportToArrow(
+          wrapInDictionary(makeIndices({0, 1}), opaque),
+          arrowSchema,
+          ArrowOptions{.flattenDictionary = true}),
+      "Unable to map type 'OPAQUE' to ArrowSchema.");
+}
+
 TEST_F(ArrowBridgeSchemaExportTest, dictionaryTimestampUtc) {
   auto dictionaryValues = makeFlatVector<Timestamp>(
       {

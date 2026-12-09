@@ -46,6 +46,8 @@ struct ArrowOptions {
 
   VELOX_DECLARE_EMBEDDED_ENUM_NAME(VarTypeLayout);
 
+  // Flattening a dictionary or constant of a complex type flattens its entire
+  // subtree regardless of the other flag.
   bool flattenDictionary{false};
   bool flattenConstant{false};
   TimestampUnit timestampUnit = TimestampUnit::kNano;

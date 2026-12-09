@@ -1434,11 +1434,117 @@ TEST_F(ArrowBridgeArrayExportTest, flattenedComplexWithOneOptionSet) {
       {makeConstant<int64_t>(7, 3),
        wrapInDictionary(
            makeIndices({2, 0, 1}), makeFlatVector<int32_t>({1, 2, 3}))});
+  auto assertFlatStructTypes = [&](const VectorPtr& vector) {
+    auto array = toArrow(vector, options_, pool());
+    ASSERT_OK(array->ValidateFull());
+    ASSERT_EQ(arrow::Type::STRUCT, array->type_id());
+    const auto& structArray = static_cast<const arrow::StructArray&>(*array);
+    EXPECT_EQ(arrow::Type::INT64, structArray.field(0)->type_id());
+    EXPECT_EQ(arrow::Type::INT32, structArray.field(1)->type_id());
+  };
+
+  auto dictRow = wrapInDictionary(makeIndices({2, 0, 1}), row);
   options_.flattenDictionary = true;
-  testRoundTrip(wrapInDictionary(makeIndices({2, 0, 1}), row));
+  testRoundTrip(dictRow);
+  assertFlatStructTypes(dictRow);
+
+  auto constRow = BaseVector::wrapInConstant(3, 1, row);
   options_ = {};
   options_.flattenConstant = true;
-  testRoundTrip(BaseVector::wrapInConstant(3, 1, row));
+  testRoundTrip(constRow);
+  assertFlatStructTypes(constRow);
+}
+
+TEST_F(ArrowBridgeArrayExportTest, flattenedComplexOverlappingSelection) {
+  // Outer array has overlapping element ranges referencing the same element in
+  // a dictionary-encoded child so rows.count() > vec.size().
+  options_.flattenDictionary = true;
+
+  auto singleArray = makeArrayVectorFromJson<int64_t>({"[10, 20]"});
+  auto dictArray = wrapInDictionary(makeIndices({0}), singleArray);
+  auto overlappingArrays = std::make_shared<ArrayVector>(
+      pool(),
+      ARRAY(dictArray->type()),
+      nullptr,
+      2,
+      makeIndices({0, 0}),
+      makeIndices({1, 1}),
+      dictArray);
+  testRoundTrip(overlappingArrays);
+
+  auto singleRow = makeRowVector({makeFlatVector<int32_t>({42})});
+  auto dictRow = wrapInDictionary(makeIndices({0}), singleRow);
+  auto overlappingRows = std::make_shared<ArrayVector>(
+      pool(),
+      ARRAY(dictRow->type()),
+      nullptr,
+      3,
+      makeIndices({0, 0, 0}),
+      makeIndices({1, 1, 1}),
+      dictRow);
+  testRoundTrip(overlappingRows);
+}
+
+TEST_F(ArrowBridgeArrayExportTest, flattenedComplexUnsupportedEncodings) {
+  options_.flattenDictionary = true;
+
+  auto flatMap = makeFlatMapVectorFromJson<int32_t, int64_t>({"{1: 10}", "{}"});
+  auto dictFlatMap = wrapInDictionary(makeIndices({1, 0}), flatMap);
+  ArrowArray arrowArray;
+  VELOX_ASSERT_THROW(
+      velox::exportToArrow(dictFlatMap, arrowArray, pool(), options_),
+      "Conversion of FLAT_MAP of MAP is not supported yet.");
+
+  auto opaque = BaseVector::create(OPAQUE<int>(), 2, pool());
+  auto dictOpaque = wrapInDictionary(makeIndices({1, 0}), opaque);
+  VELOX_ASSERT_THROW(
+      velox::exportToArrow(dictOpaque, arrowArray, pool(), options_),
+      "Conversion of FLAT of OPAQUE is not supported yet.");
+}
+
+TEST_F(ArrowBridgeArrayExportTest, flattenedDictionaryOverLazyUnderNullStruct) {
+  // The struct is null at row 1, where its child (a dictionary over an unloaded
+  // lazy vector, optionally nested) has an out-of-bounds index. Exporting must
+  // load only the referenced non-null base rows and never read row 1's index.
+  options_.flattenDictionary = true;
+  for (bool nested : {false, true}) {
+    SCOPED_TRACE(fmt::format("nested: {}", nested));
+    // Rows 0 and 2 of the struct point to base rows 2 and 0 respectively.
+    std::vector<vector_size_t> expectedLoadedRows = {0, 2};
+    auto lazy = makeLazyFlatVector<int64_t>(
+        3,
+        [](vector_size_t row) { return (row + 1) * 10; },
+        nullptr,
+        expectedLoadedRows.size(),
+        [expectedLoadedRows](vector_size_t i) {
+          return expectedLoadedRows[i];
+        });
+    auto childIndices = makeIndices({2, 1, 0});
+    VectorPtr childBase = lazy;
+    if (nested) {
+      childBase = wrapInDictionary(makeIndices({0, 1, 2}), lazy);
+    }
+    auto child = wrapInDictionary(childIndices, childBase);
+    auto row =
+        makeRowVector({child}, [](vector_size_t row) { return row == 1; });
+    // Debug builds check the indices of the base of a dictionary when it is
+    // built.
+    auto vector = wrapInDictionary(makeIndices({0, 1, 2}), row);
+    childIndices->asMutable<vector_size_t>()[1] = 100'000'000;
+
+    auto array = toArrow(vector, options_, pool());
+    ASSERT_OK(array->ValidateFull());
+    const auto& structArray = static_cast<const arrow::StructArray&>(*array);
+    EXPECT_FALSE(structArray.IsNull(0));
+    EXPECT_TRUE(structArray.IsNull(1));
+    EXPECT_FALSE(structArray.IsNull(2));
+    const auto& values =
+        static_cast<const arrow::Int64Array&>(*structArray.field(0));
+    ASSERT_EQ(3, values.length());
+    EXPECT_EQ(30, values.Value(0));
+    EXPECT_TRUE(values.IsNull(1));
+    EXPECT_EQ(10, values.Value(2));
+  }
 }
 
 TEST_F(ArrowBridgeArrayExportTest, flattenedDictionaryOverStructWithNulls) {
