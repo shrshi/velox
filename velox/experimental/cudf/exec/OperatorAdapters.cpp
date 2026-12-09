@@ -34,6 +34,7 @@
 #include "velox/experimental/cudf/exec/CudfNestedLoopJoin.h"
 #include "velox/experimental/cudf/exec/CudfOrderBy.h"
 #include "velox/experimental/cudf/exec/CudfReduce.h"
+#include "velox/experimental/cudf/exec/CudfRowNumber.h"
 #include "velox/experimental/cudf/exec/CudfTopN.h"
 #include "velox/experimental/cudf/exec/CudfTopNRowNumber.h"
 #include "velox/experimental/cudf/exec/CudfWindow.h"
@@ -41,6 +42,7 @@
 #include "velox/experimental/cudf/exec/Utilities.h"
 #include "velox/experimental/cudf/exec/Validation.h"
 #include "velox/experimental/cudf/exec/VeloxCudfInterop.h"
+#include "velox/experimental/cudf/expression/AstExpressionUtils.h"
 #include "velox/experimental/cudf/expression/ExpressionEvaluator.h"
 #ifdef VELOX_ENABLE_UCX_EXCHANGE
 #include "velox/experimental/ucx-exchange/UcxExchange.h"
@@ -66,6 +68,7 @@
 #include "velox/exec/NestedLoopJoinProbe.h"
 #include "velox/exec/OrderBy.h"
 #include "velox/exec/PartitionedOutput.h"
+#include "velox/exec/RowNumber.h"
 #include "velox/exec/StreamingAggregation.h"
 #include "velox/exec/TableScan.h"
 #include "velox/exec/Task.h"
@@ -562,6 +565,25 @@ class CudfHashJoinBaseAdapter : public OperatorAdapter {
               op->pool())) {
         LOG_FALLBACK(
             "HashJoin join filter cannot be evaluated by cuDF, PlanNode id: {}",
+            planNode->id());
+        return false;
+      }
+      // These joins require an AST filter. Same check as
+      // CudfHashJoinProbe::initialize().
+      if ((joinPlanNode->isLeftSemiFilterJoin() ||
+           joinPlanNode->isRightSemiFilterJoin() ||
+           joinPlanNode->isAntiJoin() || joinPlanNode->isFullJoin() ||
+           joinPlanNode->isLeftSemiProjectJoin()) &&
+          hasNonAstSubexprSpanningBothSides(
+              expression::optimize(
+                  joinPlanNode->filter(),
+                  ctx->task->queryCtx().get(),
+                  op->pool()),
+              joinPlanNode->sources()[0]->outputType(),
+              joinPlanNode->sources()[1]->outputType())) {
+        LOG_FALLBACK(
+            "HashJoin filter has a non-AST expression spanning both sides, "
+            "PlanNode id: {}",
             planNode->id());
         return false;
       }
@@ -1494,6 +1516,57 @@ class WindowAdapter : public OperatorAdapter {
   }
 };
 
+/// RowNumberAdapter - Replaces with CudfRowNumber
+class RowNumberAdapter : public OperatorAdapter {
+ public:
+  RowNumberAdapter() : OperatorAdapter("RowNumber") {}
+
+  bool canHandle(const exec::Operator* op) const override {
+    return op->is<exec::RowNumber>();
+  }
+
+  bool canRunOnGPU(
+      const exec::Operator* /*op*/,
+      const core::PlanNodePtr& planNode,
+      exec::DriverCtx* /*ctx*/) const override {
+    auto node = std::dynamic_pointer_cast<const core::RowNumberNode>(planNode);
+    if (!node) {
+      return false;
+    }
+    // cuDF would compare the raw values of custom-comparison types.
+    for (const auto& key : node->partitionKeys()) {
+      if (containsCustomComparison(key->type())) {
+        LOG_FALLBACK(
+            "RowNumber: PARTITION BY key {} uses custom comparison type {}, PlanNode id: {}",
+            key->name(),
+            key->type()->toString(),
+            planNode->id());
+        return false;
+      }
+    }
+    return true;
+  }
+
+  bool acceptsGpuInput() const override {
+    return true;
+  }
+
+  bool producesGpuOutput() const override {
+    return true;
+  }
+
+  std::vector<std::unique_ptr<exec::Operator>> createReplacements(
+      const exec::Operator* /*op*/,
+      const core::PlanNodePtr& planNode,
+      exec::DriverCtx* ctx,
+      int32_t operatorId) const override {
+    auto node = std::dynamic_pointer_cast<const core::RowNumberNode>(planNode);
+    std::vector<std::unique_ptr<exec::Operator>> result;
+    result.push_back(std::make_unique<CudfRowNumber>(operatorId, ctx, node));
+    return result;
+  }
+};
+
 /// GroupIdAdapter - Replaces with CudfGroupId
 class GroupIdAdapter : public OperatorAdapter {
  public:
@@ -1676,6 +1749,7 @@ void registerAllOperatorAdapters() {
   registry.registerAdapter(std::make_unique<CallbackSinkAdapter>());
   registry.registerAdapter(std::make_unique<PartitionedOutputAdapter>());
   registry.registerAdapter(std::make_unique<WindowAdapter>());
+  registry.registerAdapter(std::make_unique<RowNumberAdapter>());
 #ifdef VELOX_ENABLE_UCX_EXCHANGE
   registry.registerAdapter(std::make_unique<UcxExchangeAdapter>());
   registry.registerAdapter(std::make_unique<UcxPartitionedOutputAdapter>());
