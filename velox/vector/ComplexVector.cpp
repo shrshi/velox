@@ -21,6 +21,7 @@
 #include "velox/common/base/Exceptions.h"
 #include "velox/vector/BaseVector.h"
 #include "velox/vector/ComplexVector.h"
+#include "velox/vector/ConstantVector.h"
 #include "velox/vector/DecodedVector.h"
 #include "velox/vector/FlatMapVector.h"
 #include "velox/vector/LazyVector.h"
@@ -161,6 +162,22 @@ void RowVector::copy(
   }
   if (source->typeKind() == TypeKind::UNKNOWN) {
     rows.applyToSelected([&](auto row) { setNull(row, true); });
+    return;
+  }
+
+  if (source->isConstantEncoding()) {
+    if (source->isInitialized() && source->isNullAt(0)) {
+      rows.applyToSelected([&](auto row) { setNull(row, true); });
+      return;
+    }
+    const auto constantIndex =
+        source->asUnchecked<ConstantVector<ComplexType>>()->index();
+    BufferPtr constantIndices =
+        AlignedBuffer::allocate<vector_size_t>(rows.end(), pool_);
+    auto* rawConstantIndices = constantIndices->asMutable<vector_size_t>();
+    rows.applyToSelected(
+        [&](auto row) { rawConstantIndices[row] = constantIndex; });
+    copy(source->valueVector().get(), rows, rawConstantIndices);
     return;
   }
 
@@ -311,6 +328,26 @@ void RowVector::copyRanges(
     return;
   }
 
+  if (source->isConstantEncoding()) {
+    if (source->isInitialized() && source->isNullAt(0)) {
+      BaseVector::setNulls(mutableRawNulls(), ranges, true);
+      return;
+    }
+    const auto constantIndex =
+        source->asUnchecked<ConstantVector<ComplexType>>()->index();
+    vector_size_t totalRows = 0;
+    for (const auto& range : ranges) {
+      totalRows += range.count;
+    }
+    std::vector<BaseVector::CopyRange> constantRanges;
+    constantRanges.reserve(totalRows);
+    applyToEachRow(ranges, [&](auto targetIndex, auto /*sourceIndex*/) {
+      constantRanges.push_back({constantIndex, targetIndex, 1});
+    });
+    copyRanges(source->valueVector().get(), constantRanges);
+    return;
+  }
+
   auto maxTargetIndex = std::numeric_limits<vector_size_t>::min();
   applyToEachRange(
       ranges, [&](auto targetIndex, auto /*sourceIndex*/, auto count) {
@@ -337,8 +374,8 @@ void RowVector::copyRanges(
 
   if (source->encoding() == VectorEncoding::Simple::ROW) {
     auto* rowSource = source->asUnchecked<RowVector>();
-    ensureChildrenWritable();
     if (!rowSource->mayHaveNulls()) {
+      ensureChildrenWritable();
       if (rawNulls_) {
         setNulls(mutableRawNulls(), ranges, false);
       }
@@ -372,6 +409,7 @@ void RowVector::copyRanges(
       }
     });
     if (!baseRanges.empty()) {
+      ensureChildrenWritable();
       for (int i = 0; i < children_.size(); ++i) {
         if (rowSource->childAt(i)) {
           children_[i]->copyRanges(rowSource->childAt(i).get(), baseRanges);
@@ -591,16 +629,38 @@ void ArrayVectorBase::copyRangesImpl(
     const folly::Range<const BaseVector::CopyRange*>& ranges,
     VectorPtr* targetValues,
     VectorPtr* targetKeys) {
-  if (detail::isAllNullVector(*source)) {
+  if (source->isConstantEncoding() && !source->isInitialized()) {
+    const auto constantIndex =
+        source->asUnchecked<ConstantVector<ComplexType>>()->index();
+    vector_size_t totalRows = 0;
+    for (const auto& range : ranges) {
+      totalRows += range.count;
+    }
+    std::vector<CopyRange> constantRanges;
+    constantRanges.reserve(totalRows);
+    applyToEachRow(ranges, [&](auto targetIndex, auto /*sourceIndex*/) {
+      constantRanges.push_back({constantIndex, targetIndex, 1});
+    });
+    copyRangesImpl(
+        source->valueVector().get(), constantRanges, targetValues, targetKeys);
+    return;
+  }
+
+  if (source->typeKind() == TypeKind::UNKNOWN) {
     BaseVector::setNulls(mutableRawNulls(), ranges, true);
     return;
   }
 
-  const bool isFlatSource = source->encoding() == encoding();
+  const bool useDecoded = source->isLazy() || !source->isInitialized();
   DecodedVector decoded;
-  const BaseVector* leafSource = source;
+  const BaseVector* leafSource = nullptr;
   bool sourceMayHaveNulls = false;
-  if (isFlatSource) {
+  if (!useDecoded) {
+    if (detail::isAllNullVector(*source)) {
+      BaseVector::setNulls(mutableRawNulls(), ranges, true);
+      return;
+    }
+    leafSource = source->wrappedVector();
     sourceMayHaveNulls = source->mayHaveNulls();
   } else {
     SelectivityVector sourceRows;
@@ -610,13 +670,17 @@ void ArrayVectorBase::copyRangesImpl(
     }
     detail::decodeForCopy(*source, sourceRows, decoded);
     leafSource = decoded.base();
+    if (detail::isAllNullVector(*leafSource)) {
+      BaseVector::setNulls(mutableRawNulls(), ranges, true);
+      return;
+    }
     sourceMayHaveNulls = decoded.mayHaveNulls();
   }
   auto isSourceNullAt = [&](vector_size_t index) {
-    return isFlatSource ? source->isNullAt(index) : decoded.isNullAt(index);
+    return !useDecoded ? source->isNullAt(index) : decoded.isNullAt(index);
   };
   auto sourceIndexAt = [&](vector_size_t index) {
-    return isFlatSource ? index : decoded.index(index);
+    return !useDecoded ? source->wrappedIndex(index) : decoded.index(index);
   };
 
   const BaseVector* sourceValues;
@@ -1731,6 +1795,45 @@ void MapVector::validate(const VectorValidateOptions& options) const {
 void MapVector::copyRanges(
     const BaseVector* source,
     const folly::Range<const CopyRange*>& ranges) {
+  if (source->isConstantEncoding() && !source->isInitialized()) {
+    const auto constantIndex =
+        source->asUnchecked<ConstantVector<ComplexType>>()->index();
+    vector_size_t totalRows = 0;
+    for (const auto& range : ranges) {
+      totalRows += range.count;
+    }
+    std::vector<CopyRange> constantRanges;
+    constantRanges.reserve(totalRows);
+    applyToEachRow(ranges, [&](auto targetIndex, auto /*sourceIndex*/) {
+      constantRanges.push_back({constantIndex, targetIndex, 1});
+    });
+    copyRanges(source->valueVector().get(), constantRanges);
+    return;
+  }
+
+  if (source->isLazy() || !source->isInitialized()) {
+    SelectivityVector sourceRows;
+    detail::selectSourceRows(source->size(), ranges, sourceRows);
+    if (!sourceRows.hasSelections()) {
+      return;
+    }
+    DecodedVector decoded;
+    detail::decodeForCopy(*source, sourceRows, decoded);
+    std::vector<CopyRange> baseRanges;
+    baseRanges.reserve(ranges.size());
+    applyToEachRow(ranges, [&](auto targetIndex, auto sourceIndex) {
+      if (decoded.isNullAt(sourceIndex)) {
+        setNull(targetIndex, true);
+      } else {
+        baseRanges.push_back({decoded.index(sourceIndex), targetIndex, 1});
+      }
+    });
+    if (!baseRanges.empty()) {
+      copyRanges(decoded.base(), baseRanges);
+    }
+    return;
+  }
+
   // An UNKNOWN or null constant source may have no map under it, so check for
   // it first.
   if (detail::isAllNullVector(*source)) {
@@ -1758,13 +1861,12 @@ void MapVector::copyRanges(
 void MapVector::copyFlatMapRanges(
     const BaseVector* source,
     const folly::Range<const CopyRange*>& ranges) {
-  const bool isFlatSource =
-      source->encoding() == VectorEncoding::Simple::FLAT_MAP;
+  const bool useDecoded = source->isLazy() || !source->isInitialized();
   DecodedVector decoded;
   const FlatMapVector* flatMap = nullptr;
   bool sourceMayHaveNulls = false;
-  if (isFlatSource) {
-    flatMap = source->asUnchecked<FlatMapVector>();
+  if (!useDecoded) {
+    flatMap = source->wrappedVector()->asUnchecked<FlatMapVector>();
     sourceMayHaveNulls = source->mayHaveNulls();
   } else {
     SelectivityVector sourceRows;
@@ -1799,8 +1901,8 @@ void MapVector::copyFlatMapRanges(
 
   // First pass: lay out the entries of each copied row.
   applyToEachRow(ranges, [&](auto targetIndex, auto sourceIndex) {
-    if (isFlatSource ? source->isNullAt(sourceIndex)
-                     : decoded.isNullAt(sourceIndex)) {
+    if (!useDecoded ? source->isNullAt(sourceIndex)
+                    : decoded.isNullAt(sourceIndex)) {
       setNull(targetIndex, true);
       return;
     }
@@ -1809,7 +1911,8 @@ void MapVector::copyFlatMapRanges(
     }
 
     // Row in the flat map under any dictionary or constant wrapping.
-    const auto row = isFlatSource ? sourceIndex : decoded.index(sourceIndex);
+    const auto row = !useDecoded ? source->wrappedIndex(sourceIndex)
+                                 : decoded.index(sourceIndex);
     rawOffsets[targetIndex] = numEntries;
 
     // Each key present in this row becomes one entry.

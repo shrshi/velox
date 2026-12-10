@@ -330,12 +330,14 @@ void FlatVector<T>::copyRanges(
     return;
   }
 
-  if (source->isLazy() || source->isConstantEncoding()) {
+  if (source->isLazy() || source->isConstantEncoding() ||
+      source->encoding() == VectorEncoding::Simple::SEQUENCE) {
     source = source->loadedVector();
   }
   VELOX_CHECK_EQ(BaseVector::typeKind(), source->typeKind());
 
-  if (!source->isFlatEncoding() && !source->isConstantEncoding()) {
+  if (source->encoding() == VectorEncoding::Simple::DICTIONARY &&
+      !source->isInitialized()) {
     SelectivityVector sourceRows;
     detail::selectSourceRows(source->size(), ranges, sourceRows);
     if (!sourceRows.hasSelections()) {

@@ -177,6 +177,10 @@ class DictionaryVector : public SimpleVector<T> {
     return this;
   }
 
+  bool isInitialized() const override {
+    return initialized_;
+  }
+
   const BaseVector* loadedVector() const override {
     return const_cast<DictionaryVector<T>*>(this)->loadedVector();
   }

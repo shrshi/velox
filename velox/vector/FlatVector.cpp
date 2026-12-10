@@ -265,18 +265,11 @@ void FlatVector<StringView>::copy(
     return;
   }
 
-  auto leaf = source->wrappedVector()->asUnchecked<SimpleVector<StringView>>();
+  if (source->isLazy() || source->isConstantEncoding()) {
+    source = source->loadedVector();
+  }
 
-  if (pool_ == leaf->pool()) {
-    // We copy referencing the storage of 'source'.
-    copyValuesAndNulls(source, rows, toSourceRow);
-    acquireSharedStringBuffers(source);
-  } else {
-    SelectivityVector sourceRows;
-    const auto& rowsToDecode =
-        detail::selectSourceRows(source->size(), rows, toSourceRow, sourceRows);
-    DecodedVector decoded;
-    detail::decodeForCopy(*source, rowsToDecode, decoded);
+  auto copyCrossPool = [&](DecodedVector& decoded) {
     uint64_t* rawNulls = const_cast<uint64_t*>(BaseVector::rawNulls_);
     if (decoded.mayHaveNulls()) {
       rawNulls = BaseVector::mutableRawNulls();
@@ -313,6 +306,24 @@ void FlatVector<StringView>::copy(
           }
         }
       });
+    }
+  };
+
+  if (source->isInitialized() && pool_ == source->wrappedVector()->pool()) {
+    // We copy referencing the storage of 'source'.
+    copyValuesAndNulls(source, rows, toSourceRow);
+    acquireSharedStringBuffers(source);
+  } else {
+    SelectivityVector sourceRows;
+    const auto& rowsToDecode =
+        detail::selectSourceRows(source->size(), rows, toSourceRow, sourceRows);
+    DecodedVector decoded;
+    detail::decodeForCopy(*source, rowsToDecode, decoded);
+    if (pool_ == decoded.base()->pool()) {
+      copyValuesAndNulls(source, rows, toSourceRow);
+      acquireSharedStringBuffers(decoded.base());
+    } else {
+      copyCrossPool(decoded);
     }
   }
 
