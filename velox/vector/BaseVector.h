@@ -1161,6 +1161,11 @@ void selectSourceRows(
     const folly::Range<const BaseVector::CopyRange*>& ranges,
     SelectivityVector& sourceRows);
 
+/// Loads and unwraps top-level LazyVector layers without calling loadedVector()
+/// on the produced non-lazy vector (preserving any uninitialized child
+/// wrappers).
+const BaseVector* unwrapLoadedLazy(const BaseVector* source);
+
 /// Decodes 'rows' of 'source' into 'decoded' without calling loadedVector() on
 /// outer wrappers, loading any underlying LazyVector base instead.
 void decodeForCopy(

@@ -4062,6 +4062,108 @@ TEST_F(VectorTest, rowCopyWithLazyDictionaryChildrenUnderNullStruct) {
   outConstFm->copy(constNullFm.get(), SelectivityVector(2), nullptr);
   EXPECT_TRUE(outConstFm->isNullAt(0));
   EXPECT_TRUE(outConstFm->isNullAt(1));
+
+  // B1: ConstantVector<UnknownValue> over unloaded LazyVector(UNKNOWN())
+  // copied into ArrayVector, MapVector, FlatMapVector, and
+  // FlatVector<StringView>.
+  auto makeLazyUnknownConst = [&]() {
+    auto lazyUnk = std::make_shared<LazyVector>(
+        pool(),
+        UNKNOWN(),
+        2,
+        std::make_unique<TestingLoader>(
+            BaseVector::createNullConstant(UNKNOWN(), 2, pool())));
+    return std::make_shared<ConstantVector<UnknownValue>>(
+        pool(), 2, 0, lazyUnk);
+  };
+  auto outUnkArr = BaseVector::create<ArrayVector>(ARRAY(BIGINT()), 2, pool());
+  outUnkArr->copy(makeLazyUnknownConst().get(), SelectivityVector(2), nullptr);
+  EXPECT_TRUE(outUnkArr->isNullAt(0));
+  EXPECT_TRUE(outUnkArr->isNullAt(1));
+
+  auto outUnkMap =
+      BaseVector::create<MapVector>(MAP(INTEGER(), BIGINT()), 2, pool());
+  outUnkMap->copy(makeLazyUnknownConst().get(), SelectivityVector(2), nullptr);
+  EXPECT_TRUE(outUnkMap->isNullAt(0));
+  EXPECT_TRUE(outUnkMap->isNullAt(1));
+
+  auto outUnkFm = BaseVector::createEmptyLike(flatMapWithNull.get(), 2, pool());
+  outUnkFm->copy(makeLazyUnknownConst().get(), SelectivityVector(2), nullptr);
+  EXPECT_TRUE(outUnkFm->isNullAt(0));
+  EXPECT_TRUE(outUnkFm->isNullAt(1));
+
+  auto outUnkStr =
+      BaseVector::create<FlatVector<StringView>>(VARCHAR(), 2, pool());
+  outUnkStr->copy(makeLazyUnknownConst().get(), SelectivityVector(2), nullptr);
+  EXPECT_TRUE(outUnkStr->isNullAt(0));
+  EXPECT_TRUE(outUnkStr->isNullAt(1));
+
+  // B2: LazyVector loading a SequenceVector for ARRAY and MAP.
+  auto lazySeqArr = std::make_shared<LazyVector>(
+      pool(), ARRAY(BIGINT()), 3, std::make_unique<TestingLoader>(seqArr));
+  auto outLazySeqArr =
+      BaseVector::create<ArrayVector>(ARRAY(BIGINT()), 3, pool());
+  outLazySeqArr->copy(lazySeqArr.get(), 0, 0, 3);
+  test::assertEqualVectors(
+      makeArrayVectorFromJson<int64_t>({"[1]", "[1]", "[2, 3]"}),
+      outLazySeqArr);
+
+  auto lazySeqMap = std::make_shared<LazyVector>(
+      pool(),
+      MAP(INTEGER(), BIGINT()),
+      3,
+      std::make_unique<TestingLoader>(seqMap));
+  auto outLazySeqMap =
+      BaseVector::create<MapVector>(MAP(INTEGER(), BIGINT()), 3, pool());
+  outLazySeqMap->copy(lazySeqMap.get(), 0, 0, 3);
+  test::assertEqualVectors(
+      makeMapVectorFromJson<int32_t, int64_t>(
+          {"{1: 10}", "{2: 20}", "{2: 20}"}),
+      outLazySeqMap);
+
+  // B3: Already-load()-ed LazyVector wrapping another LazyVector copied via
+  // FlatVector::copyRanges.
+  auto innerLazyForRange = makeLazyFlatVector<int64_t>(
+      3, [](vector_size_t r) { return (r + 1) * 10; });
+  auto outerLazyForRange = std::make_shared<LazyVector>(
+      pool(), BIGINT(), 3, std::make_unique<TestingLoader>(innerLazyForRange));
+  std::vector<vector_size_t> all3{0, 1, 2};
+  outerLazyForRange->load(all3, nullptr);
+  auto outLoadedNestedLazy =
+      BaseVector::create<FlatVector<int64_t>>(BIGINT(), 3, pool());
+  outLoadedNestedLazy->copy(outerLazyForRange.get(), 0, 0, 3);
+  test::assertEqualVectors(
+      makeFlatVector<int64_t>({10, 20, 30}), outLoadedNestedLazy);
+
+  // B4: Dictionary wrapping ConstantVector over RowVector with a null struct
+  // row hiding an uninitialized lazy dictionary child with an OOB index.
+  auto b4Lazy = makeLazyFlatVector<int64_t>(
+      3, [](vector_size_t r) { return (r + 1) * 10; });
+  auto b4Indices = makeIndices({2, 1, 0});
+  auto b4Child = wrapInDictionary(b4Indices, b4Lazy);
+  auto b4Row = makeRowVector({b4Child}, [](vector_size_t r) { return r == 1; });
+  b4Indices->asMutable<vector_size_t>()[1] = 100'000'000;
+  auto b4Const =
+      std::make_shared<ConstantVector<ComplexType>>(pool(), 3, 0, b4Row);
+  auto b4Dict = BaseVector::wrapInDictionary(
+      makeNulls({false, true, false}), makeIndices({0, 1, 2}), 3, b4Const);
+
+  auto outB4 = BaseVector::create<RowVector>(b4Row->type(), 3, pool());
+  outB4->copy(b4Dict.get(), SelectivityVector(3), nullptr);
+  EXPECT_FALSE(outB4->isNullAt(0));
+  EXPECT_EQ(30, outB4->childAt(0)->as<FlatVector<int64_t>>()->valueAt(0));
+  EXPECT_TRUE(outB4->isNullAt(1));
+  EXPECT_FALSE(outB4->isNullAt(2));
+  EXPECT_EQ(30, outB4->childAt(0)->as<FlatVector<int64_t>>()->valueAt(2));
+
+  auto outB4Ranges = BaseVector::create<RowVector>(b4Row->type(), 3, pool());
+  std::vector<BaseVector::CopyRange> b4Ranges{{0, 0, 3}};
+  outB4Ranges->copyRanges(b4Dict.get(), b4Ranges);
+  EXPECT_FALSE(outB4Ranges->isNullAt(0));
+  EXPECT_EQ(30, outB4Ranges->childAt(0)->as<FlatVector<int64_t>>()->valueAt(0));
+  EXPECT_TRUE(outB4Ranges->isNullAt(1));
+  EXPECT_FALSE(outB4Ranges->isNullAt(2));
+  EXPECT_EQ(30, outB4Ranges->childAt(0)->as<FlatVector<int64_t>>()->valueAt(2));
 }
 
 TEST_F(VectorTest, containsNullAtIntegers) {

@@ -165,8 +165,15 @@ void FlatVector<T>::copyValuesAndNulls(
     return;
   }
 
-  if (source->isLazy() || source->isConstantEncoding()) {
-    source = source->loadedVector();
+  while (source->isLazy() ||
+         (source->isConstantEncoding() && !source->isInitialized())) {
+    source = detail::unwrapLoadedLazy(source);
+    if (source->isConstantEncoding() && !source->isInitialized()) {
+      if (source->valueVector()) {
+        detail::unwrapLoadedLazy(source->valueVector().get());
+      }
+      source = source->loadedVector();
+    }
   }
   VELOX_CHECK_EQ(BaseVector::typeKind(), source->typeKind());
   VELOX_CHECK_GE(BaseVector::length_, rows.end());
@@ -330,9 +337,19 @@ void FlatVector<T>::copyRanges(
     return;
   }
 
-  if (source->isLazy() || source->isConstantEncoding() ||
-      source->encoding() == VectorEncoding::Simple::SEQUENCE) {
-    source = source->loadedVector();
+  while (source->isLazy() ||
+         (source->isConstantEncoding() && !source->isInitialized()) ||
+         source->encoding() == VectorEncoding::Simple::SEQUENCE) {
+    source = detail::unwrapLoadedLazy(source);
+    if (source->isConstantEncoding() && !source->isInitialized()) {
+      if (source->valueVector()) {
+        detail::unwrapLoadedLazy(source->valueVector().get());
+      }
+      source = source->loadedVector();
+    } else if (source->encoding() == VectorEncoding::Simple::SEQUENCE) {
+      source = source->loadedVector();
+      break;
+    }
   }
   VELOX_CHECK_EQ(BaseVector::typeKind(), source->typeKind());
 

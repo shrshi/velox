@@ -1267,6 +1267,7 @@ const SelectivityVector& detail::selectSourceRows(
   sourceRows.resizeFill(sourceSize, false);
   rows.applyToSelected([&](vector_size_t row) {
     const auto sourceRow = toSourceRow[row];
+    VELOX_DCHECK_GE(sourceRow, 0);
     VELOX_DCHECK_GT(sourceSize, sourceRow);
     sourceRows.setValid(sourceRow, true);
   });
@@ -1281,6 +1282,8 @@ void detail::selectSourceRows(
   sourceRows.resizeFill(sourceSize, false);
   for (const auto& range : ranges) {
     if (range.count > 0) {
+      VELOX_DCHECK_GE(range.sourceIndex, 0);
+      VELOX_DCHECK_LE(range.sourceIndex + range.count, sourceSize);
       sourceRows.setValidRange(
           range.sourceIndex, range.sourceIndex + range.count, true);
     }
@@ -1305,14 +1308,23 @@ void loadAllLazyRows(const LazyVector& lazy) {
 }
 } // namespace
 
+const BaseVector* detail::unwrapLoadedLazy(const BaseVector* source) {
+  while (source->isLazy()) {
+    const auto& lazy = *source->asUnchecked<LazyVector>();
+    loadAllLazyRows(lazy);
+    source = lazy.loadedVector();
+  }
+  return source;
+}
+
 void detail::decodeForCopy(
     const BaseVector& source,
     const SelectivityVector& rows,
     DecodedVector& decoded) {
   // If wrappers (including loaded LazyVectors) enclose an uninitialized
-  // ConstantVector over a LazyVector, initialize the ConstantVector first
-  // (without touching any outer dictionary indices) so
-  // DecodedVector::setBaseDataForConstant sees valid state.
+  // ConstantVector over a LazyVector, load any underlying LazyVector layers and
+  // initialize the ConstantVector first (without touching outer dictionary
+  // indices) so DecodedVector::setBaseDataForConstant sees valid state.
   auto initializeInnerConstant = [&]() {
     const BaseVector* inner = &source;
     for (;;) {
@@ -1326,7 +1338,12 @@ void detail::decodeForCopy(
       }
     }
     if (inner->isConstantEncoding() && !inner->isInitialized()) {
-      inner->loadedVector();
+      if (inner->valueVector()) {
+        unwrapLoadedLazy(inner->valueVector().get());
+      }
+      if (inner->isScalar()) {
+        inner->loadedVector();
+      }
     }
   };
 

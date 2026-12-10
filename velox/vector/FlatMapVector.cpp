@@ -974,6 +974,17 @@ void FlatMapVector::copyRanges(
     return;
   }
 
+  if (source->typeKind() == TypeKind::UNKNOWN) {
+    setNulls(mutableRawNulls(), ranges, true);
+    return;
+  }
+
+  source = detail::unwrapLoadedLazy(source);
+
+  if (source->encoding() == VectorEncoding::Simple::SEQUENCE) {
+    source = source->loadedVector();
+  }
+
   if (source->isConstantEncoding() && !source->isInitialized()) {
     const auto constantIndex =
         source->asUnchecked<ConstantVector<ComplexType>>()->index();
@@ -990,7 +1001,7 @@ void FlatMapVector::copyRanges(
     return;
   }
 
-  if (source->isLazy() || !source->isInitialized()) {
+  if (!source->isInitialized()) {
     SelectivityVector sourceRows;
     detail::selectSourceRows(source->size(), ranges, sourceRows);
     if (!sourceRows.hasSelections()) {
