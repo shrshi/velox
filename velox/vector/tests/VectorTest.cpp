@@ -3527,6 +3527,19 @@ TEST_F(VectorTest, flatCopyDecodesOnlySelectedSourceRows) {
   flatIntMapped->copy(dictInt.get(), twoRows, toSource->as<vector_size_t>());
   EXPECT_EQ(10, flatIntMapped->valueAt(0));
   EXPECT_EQ(30, flatIntMapped->valueAt(1));
+
+  // Nullable base vector wrapped in a dictionary with an out-of-bounds
+  // unselected index exercises decoded.nulls(&rows).
+  auto nullableIndices = makeIndices({0, 1, 2});
+  auto dictNullable = wrapInDictionary(
+      nullableIndices, makeNullableFlatVector<int64_t>({std::nullopt, 20, 30}));
+  nullableIndices->asMutable<vector_size_t>()[1] = 100'000'000;
+  auto flatNullable =
+      BaseVector::create<FlatVector<int64_t>>(BIGINT(), 3, pool());
+  flatNullable->copy(dictNullable.get(), rows, nullptr);
+  EXPECT_TRUE(flatNullable->isNullAt(0));
+  EXPECT_FALSE(flatNullable->isNullAt(2));
+  EXPECT_EQ(30, flatNullable->valueAt(2));
 }
 
 TEST_F(VectorTest, flatStringCopyCrossPoolDecodesOnlySelectedSourceRows) {
@@ -3598,6 +3611,18 @@ TEST_F(VectorTest, rowCopyDecodesOnlySelectedSourceRows) {
   EXPECT_EQ(
       30, copiedMapped->childAt(0)->as<FlatVector<int64_t>>()->valueAt(1));
 
+  // Direct ROW copy with all rows selected: row 1 is null in 'row', so
+  // childOuterIndices[1] must not be read.
+  auto copiedDirect = BaseVector::create<RowVector>(row->type(), 3, pool());
+  copiedDirect->copy(row.get(), SelectivityVector(3), nullptr);
+  EXPECT_FALSE(copiedDirect->isNullAt(0));
+  EXPECT_TRUE(copiedDirect->isNullAt(1));
+  EXPECT_FALSE(copiedDirect->isNullAt(2));
+  EXPECT_EQ(
+      30, copiedDirect->childAt(0)->as<FlatVector<int64_t>>()->valueAt(0));
+  EXPECT_EQ(
+      10, copiedDirect->childAt(0)->as<FlatVector<int64_t>>()->valueAt(2));
+
   // Null constant of ROW type.
   auto nullConstRow = BaseVector::createNullConstant(row->type(), 3, pool());
   auto copiedNullRow = BaseVector::create<RowVector>(row->type(), 3, pool());
@@ -3630,6 +3655,19 @@ TEST_F(VectorTest, rowCopyRangesDecodesOnlySelectedSourceRows) {
   auto* copiedChild = copiedRow->childAt(0)->as<FlatVector<int64_t>>();
   EXPECT_EQ(30, copiedChild->valueAt(0));
   EXPECT_EQ(10, copiedChild->valueAt(2));
+
+  // Direct ROW copyRanges with all rows selected: row 1 is null in 'row', so
+  // childOuterIndices[1] must not be read.
+  auto copiedDirect = BaseVector::create<RowVector>(row->type(), 3, pool());
+  std::vector<BaseVector::CopyRange> allRanges{{0, 0, 3}};
+  copiedDirect->copyRanges(row.get(), allRanges);
+  EXPECT_FALSE(copiedDirect->isNullAt(0));
+  EXPECT_TRUE(copiedDirect->isNullAt(1));
+  EXPECT_FALSE(copiedDirect->isNullAt(2));
+  EXPECT_EQ(
+      30, copiedDirect->childAt(0)->as<FlatVector<int64_t>>()->valueAt(0));
+  EXPECT_EQ(
+      10, copiedDirect->childAt(0)->as<FlatVector<int64_t>>()->valueAt(2));
 }
 
 TEST_F(VectorTest, containsNullAtIntegers) {

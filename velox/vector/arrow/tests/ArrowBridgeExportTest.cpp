@@ -1446,6 +1446,7 @@ TEST_F(ArrowBridgeExportTest, flattenedNestedEncodings) {
            dictionary(BaseVector::createNullConstant(row->type(), 4, pool())),
            BaseVector::wrapInConstant(5, 0, array),
            BaseVector::wrapInConstant(5, 2, map),
+           BaseVector::wrapInConstant(5, 2, flatMap),
            BaseVector::wrapInConstant(5, 1, row),
            BaseVector::createNullConstant(ARRAY(BIGINT()), 5, pool()),
            makeArrayVector({0, 2}, dictionary(row)),
@@ -1566,6 +1567,29 @@ TEST_F(ArrowBridgeExportTest, flattenedDictionaryOverLazyChild) {
     EXPECT_EQ(30, values.Value(0));
     EXPECT_TRUE(values.IsNull(1));
     EXPECT_EQ(10, values.Value(2));
+  }
+
+  // Flattened Dictionary and null Constant over an unloaded LazyVector<ARRAY>.
+  auto makeLazyArray = [&]() {
+    auto arr = makeArrayVectorFromJson<int64_t>({"[1, 2]", "null", "[3]"});
+    return std::make_shared<LazyVector>(
+        pool(),
+        arr->type(),
+        arr->size(),
+        std::make_unique<SimpleVectorLoader>([arr](RowSet) { return arr; }));
+  };
+  auto dictLazyArray =
+      wrapInDictionary(makeIndices({2, 1, 0}), makeLazyArray());
+  testRoundTrip(dictLazyArray);
+
+  options_.flattenConstant = true;
+  auto constNullLazyArray = std::make_shared<ConstantVector<ComplexType>>(
+      pool(), 3, 1, makeLazyArray());
+  auto constArray = toArrow(constNullLazyArray, options_, pool());
+  ASSERT_OK(constArray->ValidateFull());
+  ASSERT_EQ(3, constArray->length());
+  for (int64_t i = 0; i < 3; ++i) {
+    EXPECT_TRUE(constArray->IsNull(i));
   }
 }
 

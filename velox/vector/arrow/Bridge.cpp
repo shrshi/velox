@@ -1759,7 +1759,7 @@ void exportToArrowImpl(
     });
     rowsToCopy.updateBounds();
     if (rowsToCopy.hasSelections()) {
-      flat->copy(&vec, rowsToCopy, rawIndices);
+      flat->copy(vec.loadedVector(), rowsToCopy, rawIndices);
     }
     exportToArrowImpl(
         *flat, Selection(flat->size()), options, out, pool, nullptr);
