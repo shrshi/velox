@@ -66,6 +66,7 @@ if(VELOX_ENABLE_ABFS)
       velox_file
       velox_exec
       velox_exec_test_lib
+      velox_hive_storage_adapters_server_startup
       velox_test_util
   )
   target_compile_options(velox_cudf_abfs_read_test PRIVATE -Wno-deprecated-declarations)
@@ -74,7 +75,7 @@ endif()
 velox_add_cudf_test(
   NAME velox_cudf_adapter_operator_test
   SOURCES Main.cpp AdapterOperatorTest.cpp
-  LIBS ${CUDF_TEST_DEFAULT_LIBS} velox_functions_test_lib
+  LIBS ${CUDF_TEST_DEFAULT_LIBS} velox_functions_test_lib velox_custom_types_for_testing
 )
 
 velox_add_cudf_test(
@@ -276,12 +277,19 @@ if(VELOX_ENABLE_S3)
       velox_cudf_hive_connector
       velox_exec
       velox_exec_test_lib
+      velox_hive_storage_adapters_server_startup
       velox_file
       velox_s3fs
       velox_stats_reporter_utils
       velox_test_util
   )
 endif()
+
+velox_add_cudf_test(
+  NAME velox_cudf_row_number_test
+  SOURCES Main.cpp RowNumberTest.cpp
+  LIBS ${CUDF_TEST_DEFAULT_LIBS}
+)
 
 velox_add_cudf_test(
   NAME velox_cudf_step_aware_aggregation_registry_test
@@ -376,6 +384,22 @@ velox_add_cudf_test(
   NAME velox_cudf_window_test
   SOURCES Main.cpp WindowTest.cpp
   LIBS ${CUDF_TEST_DEFAULT_LIBS} velox_window
+)
+
+# cuDF Join Fuzzer (CPU fallback enabled): unsupported operators fall back
+# to CPU transparently.
+add_executable(velox_cudf_join_fuzzer JoinFuzzer.cpp)
+set_target_properties(
+  velox_cudf_join_fuzzer
+  PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CUDF_TESTS_OUTPUT_DIR}
+)
+target_link_libraries(
+  velox_cudf_join_fuzzer
+  velox_join_fuzzer_lib
+  velox_cudf_exec
+  velox_cudf_fuzzer_util
+  velox_functions_prestosql
+  velox_presto_serializer
 )
 
 add_subdirectory(iceberg)

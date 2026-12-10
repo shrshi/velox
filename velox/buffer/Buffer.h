@@ -17,6 +17,7 @@
 #pragma once
 
 #include <iomanip>
+#include <type_traits>
 
 #include <boost/intrusive_ptr.hpp>
 #include <fmt/format.h>
@@ -24,6 +25,7 @@
 #include "velox/common/base/BitUtil.h"
 #include "velox/common/base/CheckedArithmetic.h"
 #include "velox/common/base/Exceptions.h"
+#include "velox/common/base/Padded.h"
 #include "velox/common/base/Range.h"
 #include "velox/common/base/SimdUtil.h"
 #include "velox/common/memory/Memory.h"
@@ -184,6 +186,11 @@ class Buffer {
     return (static_cast<uint8_t>(type_) & kPODMask) != 0;
   }
 
+  /// Returns the largest power of 2 that the start address is a multiple of.
+  /// A buffer with no memory, whose start is null, is aligned to any power of
+  /// 2. Vector buffers check it (see VELOX_DCHECK_BUFFER_ALIGNED).
+  size_t alignment() const;
+
   friend std::ostream& operator<<(std::ostream& os, const Buffer& buffer) {
     std::ios_base::fmtflags f(os.flags());
 
@@ -214,8 +221,9 @@ class Buffer {
   }
 
   /// Slice a buffer with specific type T.
-  /// For boolean type and if the 'offset' is not multiple of 8, return a
-  /// shifted copy, new buffer is allocated from 'pool'.
+  /// For boolean type and if the 'offset' is not multiple of 64, return a
+  /// shifted copy, new buffer is allocated from 'pool'. This keeps a sliced
+  /// bitmap 8-byte aligned.
   /// Otherwise return a BufferView into the original buffer (with shared
   /// ownership of original buffer).
   ///
@@ -790,6 +798,29 @@ class NonPODAlignedBuffer : public Buffer {
   friend class AlignedBuffer;
 };
 
+/// Returns the data of 'buffer' as Padded. 'buffer' must not be a BufferView:
+/// the other buffers, AlignedBuffer and NonPODAlignedBuffer, keep
+/// simd::kPadding bytes past capacity().
+template <typename T>
+Padded<const T> paddedData(const Buffer& buffer) {
+  VELOX_CHECK(!buffer.isView(), "Padded data must not come from a BufferView.");
+  return Padded<const T>::assumePadded(buffer.as<T>());
+}
+
+/// Same as paddedData() for writing. 'buffer' must be mutable. A function that
+/// stores new values past the data needs room inside capacity() (see Padded).
+template <typename T>
+Padded<T> paddedMutableData(Buffer& buffer) {
+  VELOX_CHECK(!buffer.isView(), "Padded data must not come from a BufferView.");
+  return Padded<T>::assumePadded(buffer.asMutable<T>());
+}
+
+/// Releaser for a BufferView over memory that its creator keeps alive.
+struct NoopReleaser {
+  void addRef() const {}
+  void release() const {}
+};
+
 // Immutable view over externally managed memory. When the last reference is
 // destroyed, release() is called on 'releaser'. Has no padding: the memory may
 // end at size() rounded up to the buffer's alignment. A BufferView held by a
@@ -845,6 +876,20 @@ class BufferView : public Buffer {
 };
 
 } // namespace facebook::velox
+
+/// Checks in debug builds that 'buffer', a BufferPtr, is null or starts at the
+/// alignment that a vector buffer of 'T' needs (see Buffer): 8 bytes for a
+/// bitmap of bool, the width of 'T' otherwise. A failure names the line that
+/// calls it.
+#define VELOX_DCHECK_BUFFER_ALIGNED(buffer, T)                      \
+  do {                                                              \
+    if ((buffer) != nullptr) {                                      \
+      VELOX_DCHECK_GE(                                              \
+          (buffer)->alignment(),                                    \
+          (std::is_same_v<T, bool> ? sizeof(uint64_t) : sizeof(T)), \
+          "Vector buffer starts at a misaligned address.");         \
+    }                                                               \
+  } while (false)
 
 // fmt formatter specialization for Buffer::Type
 template <>
