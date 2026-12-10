@@ -1254,6 +1254,50 @@ bool detail::isLazyNotLoadedImpl(const BaseVector& vector) {
   }
 }
 
+const SelectivityVector& detail::selectSourceRows(
+    vector_size_t sourceSize,
+    const SelectivityVector& rows,
+    const vector_size_t* toSourceRow,
+    SelectivityVector& sourceRows) {
+  if (toSourceRow == nullptr) {
+    VELOX_CHECK_GE(sourceSize, rows.end());
+    return rows;
+  }
+  sourceRows.resizeFill(sourceSize, false);
+  rows.applyToSelected([&](vector_size_t row) {
+    const auto sourceRow = toSourceRow[row];
+    VELOX_DCHECK_GT(sourceSize, sourceRow);
+    sourceRows.setValid(sourceRow, true);
+  });
+  sourceRows.updateBounds();
+  return sourceRows;
+}
+
+void detail::selectSourceRows(
+    vector_size_t sourceSize,
+    const folly::Range<const BaseVector::CopyRange*>& ranges,
+    SelectivityVector& sourceRows) {
+  sourceRows.resizeFill(sourceSize, false);
+  for (const auto& range : ranges) {
+    if (range.count > 0) {
+      sourceRows.setValidRange(
+          range.sourceIndex, range.sourceIndex + range.count, true);
+    }
+  }
+  sourceRows.updateBounds();
+}
+
+void detail::decodeForCopy(
+    const BaseVector& source,
+    const SelectivityVector& rows,
+    DecodedVector& decoded) {
+  decoded.decode(source, rows, false);
+  while (decoded.base()->isLazy()) {
+    decoded.base()->loadedVector();
+    decoded.decode(source, rows, false);
+  }
+}
+
 uint64_t BaseVector::estimateFlatSize() const {
   if (length_ == 0) {
     return 0;
