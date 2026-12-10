@@ -223,8 +223,7 @@ void DecodedVector::combineWrappers(
     }
 
     auto encoding = values->encoding();
-    while (
-        isLazy(encoding) &&
+    if (isLazy(encoding) &&
         (loadLazy_ || values->template asUnchecked<LazyVector>()->isLoaded())) {
       values = getLoadedVector(values);
       encoding = values->encoding();

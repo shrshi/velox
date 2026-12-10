@@ -16,7 +16,6 @@
 
 #include "velox/vector/BaseVector.h"
 #include <map>
-#include <numeric>
 #include <vector>
 #include "velox/type/StringView.h"
 #include "velox/type/Type.h"
@@ -1286,57 +1285,6 @@ void detail::selectSourceRows(
     }
   }
   sourceRows.updateBounds();
-}
-
-namespace {
-void loadAllLazyRows(const LazyVector& lazy) {
-  if (lazy.isLoaded()) {
-    return;
-  }
-  const auto size = lazy.size();
-  const auto& consecutive = DecodedVector::consecutiveIndices();
-  if (static_cast<size_t>(size) <= consecutive.size()) {
-    lazy.load(RowSet(consecutive.data(), size), nullptr);
-    return;
-  }
-  std::vector<vector_size_t> allRows(size);
-  std::iota(allRows.begin(), allRows.end(), 0);
-  lazy.load(allRows, nullptr);
-}
-} // namespace
-
-void detail::decodeForCopy(
-    const BaseVector& source,
-    const SelectivityVector& rows,
-    DecodedVector& decoded) {
-  // If wrappers (including loaded LazyVectors) enclose an uninitialized
-  // ConstantVector over a LazyVector, initialize the ConstantVector first
-  // (without touching any outer dictionary indices) so
-  // DecodedVector::setBaseDataForConstant sees valid state.
-  auto initializeInnerConstant = [&]() {
-    const BaseVector* inner = &source;
-    for (;;) {
-      if (inner->encoding() == VectorEncoding::Simple::DICTIONARY) {
-        inner = inner->valueVector().get();
-      } else if (
-          inner->isLazy() && inner->asUnchecked<LazyVector>()->isLoaded()) {
-        inner = inner->loadedVector();
-      } else {
-        break;
-      }
-    }
-    if (inner->isConstantEncoding() && !inner->isInitialized()) {
-      inner->loadedVector();
-    }
-  };
-
-  initializeInnerConstant();
-  decoded.decode(source, rows, false);
-  while (decoded.base()->isLazy()) {
-    loadAllLazyRows(*decoded.base()->asUnchecked<LazyVector>());
-    initializeInnerConstant();
-    decoded.decode(source, rows, false);
-  }
 }
 
 uint64_t BaseVector::estimateFlatSize() const {

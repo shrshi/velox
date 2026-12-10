@@ -3502,18 +3502,13 @@ TEST_F(VectorTest, rowCopyRangesWithGap) {
 }
 
 TEST_F(VectorTest, flatCopyDecodesOnlySelectedSourceRows) {
-  // Verifies FlatVector::copy (with and without toSourceRow) and copyRanges do
-  // not read unselected dictionary indices, including across repeated copies
-  // from a dictionary over a lazy vector.
-  auto makeNestedDict = [&](const VectorPtr& base, BufferPtr& outerIndices) {
-    outerIndices = makeIndices({0, 1, 2});
-    return wrapInDictionary(
-        outerIndices, wrapInDictionary(makeIndices({2, 1, 0}), base));
-  };
-
-  BufferPtr outerIndices;
-  auto dictInt =
-      makeNestedDict(makeFlatVector<int64_t>({10, 20, 30}), outerIndices);
+  // Verifies FlatVector::copy (with and without toSourceRow) does not read
+  // unselected dictionary indices.
+  auto outerIndices = makeIndices({0, 1, 2});
+  auto dictInt = wrapInDictionary(
+      outerIndices,
+      wrapInDictionary(
+          makeIndices({2, 1, 0}), makeFlatVector<int64_t>({10, 20, 30})));
   outerIndices->asMutable<vector_size_t>()[1] = 100'000'000;
 
   SelectivityVector rows(3, true);
@@ -3532,113 +3527,11 @@ TEST_F(VectorTest, flatCopyDecodesOnlySelectedSourceRows) {
   flatIntMapped->copy(dictInt.get(), twoRows, toSource->as<vector_size_t>());
   EXPECT_EQ(10, flatIntMapped->valueAt(0));
   EXPECT_EQ(30, flatIntMapped->valueAt(1));
-
-  auto flatIntRanges =
-      BaseVector::create<FlatVector<int64_t>>(BIGINT(), 3, pool());
-  std::vector<BaseVector::CopyRange> ranges{{0, 0, 1}, {2, 2, 1}};
-  flatIntRanges->copyRanges(dictInt.get(), ranges);
-  EXPECT_EQ(30, flatIntRanges->valueAt(0));
-  EXPECT_EQ(10, flatIntRanges->valueAt(2));
-
-  // Repeat with a dictionary over an unloaded LazyVector and copy twice.
-  auto lazy = makeLazyFlatVector<int64_t>(
-      3, [](vector_size_t r) { return (r + 1) * 10; });
-  auto lazyIndices = makeIndices({2, 1, 0});
-  auto dictLazy = wrapInDictionary(lazyIndices, lazy);
-  lazyIndices->asMutable<vector_size_t>()[1] = 100'000'000;
-
-  for (int attempt = 0; attempt < 2; ++attempt) {
-    auto out = BaseVector::create<FlatVector<int64_t>>(BIGINT(), 3, pool());
-    out->copy(dictLazy.get(), rows, nullptr);
-    EXPECT_EQ(30, out->valueAt(0));
-    EXPECT_EQ(10, out->valueAt(2));
-
-    auto outRanges =
-        BaseVector::create<FlatVector<int64_t>>(BIGINT(), 3, pool());
-    outRanges->copyRanges(dictLazy.get(), ranges);
-    EXPECT_EQ(30, outRanges->valueAt(0));
-    EXPECT_EQ(10, outRanges->valueAt(2));
-  }
-
-  // Range copy from BIASED and SEQUENCE scalar sources (also exercised by
-  // 4-argument copy).
-  auto biased = vectorMaker_.biasVector<int64_t>({10, 15, 13, 11});
-  auto outBiased = BaseVector::create<FlatVector<int64_t>>(BIGINT(), 3, pool());
-  outBiased->copy(biased.get(), 0, 1, 3);
-  test::assertEqualVectors(makeFlatVector<int64_t>({15, 13, 11}), outBiased);
-
-  auto sequence = vectorMaker_.sequenceVector<int64_t>({10, 10, 20, 20, 30});
-  auto outSequence =
-      BaseVector::create<FlatVector<int64_t>>(BIGINT(), 3, pool());
-  outSequence->copy(sequence.get(), 0, 1, 3);
-  test::assertEqualVectors(makeFlatVector<int64_t>({10, 20, 20}), outSequence);
-
-  // SequenceVector over an unloaded LazyVector.
-  auto lazySeqBase = makeLazyFlatVector<int64_t>(
-      2, [](vector_size_t r) { return (r + 1) * 10; });
-  auto seqLengths = makeIndices({2, 2});
-  auto lazySeq = std::make_shared<SequenceVector<int64_t>>(
-      pool(), 4, lazySeqBase, seqLengths, SimpleVectorStats<int64_t>{});
-  auto outLazySeq =
-      BaseVector::create<FlatVector<int64_t>>(BIGINT(), 3, pool());
-  outLazySeq->copy(lazySeq.get(), 0, 1, 3);
-  test::assertEqualVectors(makeFlatVector<int64_t>({10, 20, 20}), outLazySeq);
-
-  // Dictionary over a 2-level LazyVector (LazyVector loading LazyVector).
-  auto innerLazy = makeLazyFlatVector<int64_t>(
-      3, [](vector_size_t r) { return (r + 1) * 10; });
-  auto outerLazy = std::make_shared<LazyVector>(
-      pool(), BIGINT(), 3, std::make_unique<TestingLoader>(innerLazy));
-  auto nestedLazyIndices = makeIndices({2, 1, 0});
-  auto dictNestedLazy = wrapInDictionary(nestedLazyIndices, outerLazy);
-  nestedLazyIndices->asMutable<vector_size_t>()[1] = 100'000'000;
-  auto outNestedLazy =
-      BaseVector::create<FlatVector<int64_t>>(BIGINT(), 3, pool());
-  outNestedLazy->copy(dictNestedLazy.get(), rows, nullptr);
-  EXPECT_EQ(30, outNestedLazy->valueAt(0));
-  EXPECT_EQ(10, outNestedLazy->valueAt(2));
-
-  // Dictionary with nulls wrapping a ConstantVector over an unloaded
-  // LazyVector.
-  auto lazyConstBase = makeLazyFlatVector<int64_t>(
-      3, [](vector_size_t r) { return (r + 1) * 10; });
-  auto constOverLazy =
-      std::make_shared<ConstantVector<int64_t>>(pool(), 3, 2, lazyConstBase);
-  auto dictNulls = makeNulls({false, true, false});
-  auto dictConstIndices = makeIndices({0, 1, 2});
-  auto dictOverConstLazy = BaseVector::wrapInDictionary(
-      dictNulls, dictConstIndices, 3, constOverLazy);
-  auto outDictConstLazy =
-      BaseVector::create<FlatVector<int64_t>>(BIGINT(), 3, pool());
-  outDictConstLazy->copy(
-      dictOverConstLazy.get(), SelectivityVector(3), nullptr);
-  EXPECT_FALSE(outDictConstLazy->isNullAt(0));
-  EXPECT_EQ(30, outDictConstLazy->valueAt(0));
-  EXPECT_TRUE(outDictConstLazy->isNullAt(1));
-  EXPECT_FALSE(outDictConstLazy->isNullAt(2));
-  EXPECT_EQ(30, outDictConstLazy->valueAt(2));
-
-  // Dictionary over LazyVector loading ConstantVector over LazyVector.
-  auto innerLazyConstBase = makeLazyFlatVector<int64_t>(
-      3, [](vector_size_t r) { return (r + 1) * 10; });
-  auto innerConstOverLazy = std::make_shared<ConstantVector<int64_t>>(
-      pool(), 3, 2, innerLazyConstBase);
-  auto lazyWrappingConst = std::make_shared<LazyVector>(
-      pool(), BIGINT(), 3, std::make_unique<TestingLoader>(innerConstOverLazy));
-  auto lazyConstIndices = makeIndices({0, 1, 2});
-  auto dictLazyConst = wrapInDictionary(lazyConstIndices, lazyWrappingConst);
-  lazyConstIndices->asMutable<vector_size_t>()[1] = 100'000'000;
-  auto outDictLazyConst =
-      BaseVector::create<FlatVector<int64_t>>(BIGINT(), 3, pool());
-  outDictLazyConst->copy(dictLazyConst.get(), rows, nullptr);
-  EXPECT_EQ(30, outDictLazyConst->valueAt(0));
-  EXPECT_EQ(30, outDictLazyConst->valueAt(2));
 }
 
 TEST_F(VectorTest, flatStringCopyCrossPoolDecodesOnlySelectedSourceRows) {
   // Verifies cross-pool FlatVector<StringView>::copy ignores unselected
-  // dictionary indices with and without toSourceRow, including over a lazy
-  // base copied twice.
+  // dictionary indices with and without toSourceRow.
   auto outerIndices = makeIndices({0, 1, 2});
   auto dictStr = wrapInDictionary(
       outerIndices,
@@ -3667,95 +3560,11 @@ TEST_F(VectorTest, flatStringCopyCrossPoolDecodesOnlySelectedSourceRows) {
   EXPECT_EQ("a", flatStrMapped->valueAt(0).str());
   EXPECT_EQ(
       "a string that is longer than inline", flatStrMapped->valueAt(1).str());
-
-  auto lazyStr = std::make_shared<LazyVector>(
-      pool(),
-      VARCHAR(),
-      3,
-      std::make_unique<TestingLoader>(makeFlatVector<std::string>(
-          {"a", "b", "a string that is longer than inline"})));
-  auto lazyIndices = makeIndices({2, 1, 0});
-  auto dictLazyStr = wrapInDictionary(lazyIndices, lazyStr);
-  lazyIndices->asMutable<vector_size_t>()[1] = 100'000'000;
-
-  for (int attempt = 0; attempt < 2; ++attempt) {
-    auto out = BaseVector::create<FlatVector<StringView>>(
-        VARCHAR(), 3, otherPool.get());
-    out->copy(dictLazyStr.get(), rows, nullptr);
-    EXPECT_EQ("a string that is longer than inline", out->valueAt(0).str());
-    EXPECT_EQ("a", out->valueAt(2).str());
-  }
-
-  // ConstantVector<StringView> over an unloaded LazyVector copied across pools.
-  auto lazyConstStrBase = std::make_shared<LazyVector>(
-      pool(),
-      VARCHAR(),
-      2,
-      std::make_unique<TestingLoader>(makeNullableFlatVector<std::string>(
-          {std::nullopt, "a string that is longer than inline"})));
-  auto constNullStr = std::make_shared<ConstantVector<StringView>>(
-      pool(), 2, 0, lazyConstStrBase);
-  auto outConstNullStr =
-      BaseVector::create<FlatVector<StringView>>(VARCHAR(), 2, otherPool.get());
-  outConstNullStr->copy(constNullStr.get(), SelectivityVector(2), nullptr);
-  EXPECT_TRUE(outConstNullStr->isNullAt(0));
-  EXPECT_TRUE(outConstNullStr->isNullAt(1));
-
-  auto lazyConstStrBase2 = std::make_shared<LazyVector>(
-      pool(),
-      VARCHAR(),
-      2,
-      std::make_unique<TestingLoader>(makeNullableFlatVector<std::string>(
-          {std::nullopt, "a string that is longer than inline"})));
-  auto constValidStr = std::make_shared<ConstantVector<StringView>>(
-      pool(), 2, 1, lazyConstStrBase2);
-  auto outConstValidStr =
-      BaseVector::create<FlatVector<StringView>>(VARCHAR(), 2, otherPool.get());
-  outConstValidStr->copy(constValidStr.get(), SelectivityVector(2), nullptr);
-  EXPECT_EQ(
-      "a string that is longer than inline",
-      outConstValidStr->valueAt(0).str());
-  EXPECT_EQ(
-      "a string that is longer than inline",
-      outConstValidStr->valueAt(1).str());
-
-  // Dictionary(nulls, Constant(Lazy<StringView>)) where ConstantVector lives
-  // in a different pool from LazyVector and target; destroying the Constant's
-  // pool afterward must not leave a dangling buffer in target.
-  {
-    auto constPool = rootPool_->addLeafChild("constPool");
-    auto outCrossConst =
-        BaseVector::create<FlatVector<StringView>>(VARCHAR(), 3, pool());
-    {
-      auto lazyStrInTargetPool = std::make_shared<LazyVector>(
-          pool(),
-          VARCHAR(),
-          2,
-          std::make_unique<TestingLoader>(makeFlatVector<std::string>(
-              {"short", "a string that is longer than inline"})));
-      auto constInOtherPool = std::make_shared<ConstantVector<StringView>>(
-          constPool.get(), 3, 1, lazyStrInTargetPool);
-      auto dictInOtherPool = BaseVector::wrapInDictionary(
-          makeNulls({false, true, false}),
-          makeIndices({0, 1, 2}),
-          3,
-          constInOtherPool);
-      outCrossConst->copy(dictInOtherPool.get(), SelectivityVector(3), nullptr);
-    }
-    constPool.reset();
-    EXPECT_FALSE(outCrossConst->isNullAt(0));
-    EXPECT_EQ(
-        "a string that is longer than inline", outCrossConst->valueAt(0).str());
-    EXPECT_TRUE(outCrossConst->isNullAt(1));
-    EXPECT_FALSE(outCrossConst->isNullAt(2));
-    EXPECT_EQ(
-        "a string that is longer than inline", outCrossConst->valueAt(2).str());
-  }
 }
 
 TEST_F(VectorTest, rowCopyDecodesOnlySelectedSourceRows) {
-  // Verifies RowVector::copy ignores unselected/null-struct dictionary indices,
-  // preserves base nulls from a lazy RowVector, and handles null ROW constants.
+  // Verifies RowVector::copy ignores unselected/null-struct dictionary indices
+  // and handles null ROW constants.
   auto childOuterIndices = makeIndices({0, 1, 2});
   auto child = wrapInDictionary(
       childOuterIndices,
@@ -3789,68 +3598,6 @@ TEST_F(VectorTest, rowCopyDecodesOnlySelectedSourceRows) {
   EXPECT_EQ(
       30, copiedMapped->childAt(0)->as<FlatVector<int64_t>>()->valueAt(1));
 
-  // Dictionary over an unloaded lazy RowVector whose base has a null struct at
-  // row 1: nulls in the lazy base must be preserved in the target.
-  auto baseRowWithNull = makeRowVector(
-      {makeFlatVector<int64_t>({10, 20, 30})},
-      [](vector_size_t r) { return r == 1; });
-  auto lazyRow = std::make_shared<LazyVector>(
-      pool(),
-      baseRowWithNull->type(),
-      3,
-      std::make_unique<TestingLoader>(baseRowWithNull));
-  auto dictLazyRow = wrapInDictionary(makeIndices({0, 1, 2}), lazyRow);
-  auto copiedLazyRow =
-      BaseVector::create<RowVector>(baseRowWithNull->type(), 3, pool());
-  copiedLazyRow->copy(dictLazyRow.get(), SelectivityVector(3), nullptr);
-  EXPECT_FALSE(copiedLazyRow->isNullAt(0));
-  EXPECT_TRUE(copiedLazyRow->isNullAt(1));
-  EXPECT_FALSE(copiedLazyRow->isNullAt(2));
-  EXPECT_EQ(
-      10, copiedLazyRow->childAt(0)->as<FlatVector<int64_t>>()->valueAt(0));
-  EXPECT_EQ(
-      30, copiedLazyRow->childAt(0)->as<FlatVector<int64_t>>()->valueAt(2));
-
-  // ConstantVector constructed directly over an unloaded lazy ROW whose
-  // referenced row is null must copy as null (not uninitialized non-null).
-  auto makeConstantOverLazyRow = [&](vector_size_t index) {
-    auto base = makeRowVector(
-        {makeFlatVector<int64_t>({10, 20, 30})},
-        [](vector_size_t r) { return r == 1; });
-    auto lazy = std::make_shared<LazyVector>(
-        pool(), base->type(), 3, std::make_unique<TestingLoader>(base));
-    return std::make_shared<ConstantVector<ComplexType>>(
-        pool(), 3, index, lazy);
-  };
-  auto constNullLazyRow = makeConstantOverLazyRow(1);
-  auto copiedConstNull =
-      BaseVector::create<RowVector>(constNullLazyRow->type(), 3, pool());
-  copiedConstNull->copy(constNullLazyRow.get(), SelectivityVector(3), nullptr);
-  for (vector_size_t i = 0; i < 3; ++i) {
-    EXPECT_TRUE(copiedConstNull->isNullAt(i));
-  }
-
-  auto constNullLazyRowRanges = makeConstantOverLazyRow(1);
-  auto copiedConstNullRanges =
-      BaseVector::create<RowVector>(constNullLazyRowRanges->type(), 3, pool());
-  std::vector<BaseVector::CopyRange> constRanges{{0, 0, 3}};
-  copiedConstNullRanges->copyRanges(constNullLazyRowRanges.get(), constRanges);
-  for (vector_size_t i = 0; i < 3; ++i) {
-    EXPECT_TRUE(copiedConstNullRanges->isNullAt(i));
-  }
-
-  auto constValidLazyRow = makeConstantOverLazyRow(2);
-  auto copiedConstValid =
-      BaseVector::create<RowVector>(constValidLazyRow->type(), 3, pool());
-  copiedConstValid->copy(
-      constValidLazyRow.get(), SelectivityVector(3), nullptr);
-  for (vector_size_t i = 0; i < 3; ++i) {
-    EXPECT_FALSE(copiedConstValid->isNullAt(i));
-    EXPECT_EQ(
-        30,
-        copiedConstValid->childAt(0)->as<FlatVector<int64_t>>()->valueAt(i));
-  }
-
   // Null constant of ROW type.
   auto nullConstRow = BaseVector::createNullConstant(row->type(), 3, pool());
   auto copiedNullRow = BaseVector::create<RowVector>(row->type(), 3, pool());
@@ -3862,7 +3609,7 @@ TEST_F(VectorTest, rowCopyDecodesOnlySelectedSourceRows) {
 
 TEST_F(VectorTest, rowCopyRangesDecodesOnlySelectedSourceRows) {
   // Verifies RowVector::copyRanges ignores unselected/null-struct dictionary
-  // indices and preserves nulls from a dictionary over a lazy RowVector.
+  // indices.
   auto childOuterIndices = makeIndices({0, 1, 2});
   auto child = wrapInDictionary(
       childOuterIndices,
@@ -3883,185 +3630,6 @@ TEST_F(VectorTest, rowCopyRangesDecodesOnlySelectedSourceRows) {
   auto* copiedChild = copiedRow->childAt(0)->as<FlatVector<int64_t>>();
   EXPECT_EQ(30, copiedChild->valueAt(0));
   EXPECT_EQ(10, copiedChild->valueAt(2));
-
-  auto baseRowWithNull = makeRowVector(
-      {makeFlatVector<int64_t>({10, 20, 30})},
-      [](vector_size_t r) { return r == 1; });
-  auto lazyRow = std::make_shared<LazyVector>(
-      pool(),
-      baseRowWithNull->type(),
-      3,
-      std::make_unique<TestingLoader>(baseRowWithNull));
-  auto dictLazyRow = wrapInDictionary(makeIndices({0, 1, 2}), lazyRow);
-  auto copiedLazy =
-      BaseVector::create<RowVector>(baseRowWithNull->type(), 3, pool());
-  std::vector<BaseVector::CopyRange> allRanges{{0, 0, 3}};
-  copiedLazy->copyRanges(dictLazyRow.get(), allRanges);
-  EXPECT_FALSE(copiedLazy->isNullAt(0));
-  EXPECT_TRUE(copiedLazy->isNullAt(1));
-  EXPECT_FALSE(copiedLazy->isNullAt(2));
-}
-
-TEST_F(VectorTest, rowCopyWithLazyDictionaryChildrenUnderNullStruct) {
-  // Verifies RowVector::copy and copyRanges handle scalar, ARRAY, and MAP
-  // children wrapped in dictionaries over unloaded LazyVectors with
-  // out-of-bounds indices at a null struct row, including repeated copies.
-  auto lazyInt = makeLazyFlatVector<int64_t>(
-      3, [](vector_size_t r) { return (r + 1) * 10; });
-  auto lazyArray = std::make_shared<LazyVector>(
-      pool(),
-      ARRAY(BIGINT()),
-      3,
-      std::make_unique<TestingLoader>(
-          makeArrayVectorFromJson<int64_t>({"[1]", "[2, 3]", "[4]"})));
-  auto lazyMap = std::make_shared<LazyVector>(
-      pool(),
-      MAP(INTEGER(), BIGINT()),
-      3,
-      std::make_unique<TestingLoader>(makeMapVectorFromJson<int32_t, int64_t>(
-          {"{1: 10}", "{2: 20}", "{3: 30}"})));
-
-  auto intIndices = makeIndices({2, 1, 0});
-  auto arrayIndices = makeIndices({2, 1, 0});
-  auto mapIndices = makeIndices({2, 1, 0});
-  auto row = makeRowVector(
-      {wrapInDictionary(intIndices, lazyInt),
-       wrapInDictionary(arrayIndices, lazyArray),
-       wrapInDictionary(mapIndices, lazyMap)},
-      [](vector_size_t r) { return r == 1; });
-  auto dictRow = wrapInDictionary(makeIndices({0, 1, 2}), row);
-  intIndices->asMutable<vector_size_t>()[1] = 100'000'000;
-  arrayIndices->asMutable<vector_size_t>()[1] = 100'000'000;
-  mapIndices->asMutable<vector_size_t>()[1] = 100'000'000;
-
-  auto expected = makeRowVector(
-      {makeFlatVector<int64_t>({30, 0, 10}),
-       makeArrayVectorFromJson<int64_t>({"[4]", "null", "[1]"}),
-       makeMapVectorFromJson<int32_t, int64_t>(
-           {" {3: 30}", "null", "{1: 10}"})},
-      [](vector_size_t r) { return r == 1; });
-
-  for (int attempt = 0; attempt < 2; ++attempt) {
-    auto copied = BaseVector::create<RowVector>(row->type(), 3, pool());
-    copied->copy(dictRow.get(), SelectivityVector(3), nullptr);
-    test::assertEqualVectors(expected, copied);
-
-    auto copiedRanges = BaseVector::create<RowVector>(row->type(), 3, pool());
-    std::vector<BaseVector::CopyRange> ranges{{0, 0, 3}};
-    copiedRanges->copyRanges(dictRow.get(), ranges);
-    test::assertEqualVectors(expected, copiedRanges);
-  }
-
-  // Loader-produced lazy ROW with a null row hiding an uninitialized
-  // dictionary child that has an out-of-bounds index.
-  auto innerLazy = makeLazyFlatVector<int64_t>(
-      3, [](vector_size_t r) { return (r + 1) * 10; });
-  auto innerIndices = makeIndices({2, 1, 0});
-  auto innerDict = wrapInDictionary(innerIndices, innerLazy);
-  auto innerRow =
-      makeRowVector({innerDict}, [](vector_size_t r) { return r == 1; });
-  innerIndices->asMutable<vector_size_t>()[1] = 100'000'000;
-  auto outerLazyRow = std::make_shared<LazyVector>(
-      pool(), innerRow->type(), 3, std::make_unique<TestingLoader>(innerRow));
-  auto dictOuterLazy = wrapInDictionary(makeIndices({0, 1, 2}), outerLazyRow);
-
-  auto copiedOuter = BaseVector::create<RowVector>(innerRow->type(), 3, pool());
-  copiedOuter->copy(dictOuterLazy.get(), SelectivityVector(3), nullptr);
-  EXPECT_FALSE(copiedOuter->isNullAt(0));
-  EXPECT_TRUE(copiedOuter->isNullAt(1));
-  EXPECT_FALSE(copiedOuter->isNullAt(2));
-  auto* outerValues = copiedOuter->childAt(0)->as<FlatVector<int64_t>>();
-  EXPECT_EQ(30, outerValues->valueAt(0));
-  EXPECT_EQ(10, outerValues->valueAt(2));
-
-  // ConstantVector over unloaded LazyVector for ARRAY and MAP.
-  auto makeLazyArr = [&]() {
-    auto arr = makeArrayVectorFromJson<int64_t>({"[1, 2]", "null"});
-    return std::make_shared<LazyVector>(
-        pool(), arr->type(), 2, std::make_unique<TestingLoader>(arr));
-  };
-  auto constNullArr = std::make_shared<ConstantVector<ComplexType>>(
-      pool(), 2, 1, makeLazyArr());
-  auto outArr = BaseVector::create<ArrayVector>(ARRAY(BIGINT()), 2, pool());
-  outArr->copy(constNullArr.get(), SelectivityVector(2), nullptr);
-  EXPECT_TRUE(outArr->isNullAt(0));
-  EXPECT_TRUE(outArr->isNullAt(1));
-
-  auto makeLazyMap = [&]() {
-    auto m = makeMapVectorFromJson<int32_t, int64_t>({"{1: 10}", "null"});
-    return std::make_shared<LazyVector>(
-        pool(), m->type(), 2, std::make_unique<TestingLoader>(m));
-  };
-  auto constNullMap = std::make_shared<ConstantVector<ComplexType>>(
-      pool(), 2, 1, makeLazyMap());
-  auto outMap =
-      BaseVector::create<MapVector>(MAP(INTEGER(), BIGINT()), 2, pool());
-  outMap->copy(constNullMap.get(), SelectivityVector(2), nullptr);
-  EXPECT_TRUE(outMap->isNullAt(0));
-  EXPECT_TRUE(outMap->isNullAt(1));
-
-  // SequenceVector over ARRAY and MAP.
-  auto seqArrBase = makeArrayVectorFromJson<int64_t>({"[1]", "[2, 3]"});
-  auto seqArr = std::make_shared<SequenceVector<ComplexType>>(
-      pool(),
-      3,
-      seqArrBase,
-      makeIndices({2, 1}),
-      SimpleVectorStats<ComplexType>{});
-  auto outSeqArr = BaseVector::create<ArrayVector>(ARRAY(BIGINT()), 3, pool());
-  outSeqArr->copy(seqArr.get(), 0, 0, 3);
-  test::assertEqualVectors(
-      makeArrayVectorFromJson<int64_t>({"[1]", "[1]", "[2, 3]"}), outSeqArr);
-
-  auto seqMapBase =
-      makeMapVectorFromJson<int32_t, int64_t>({"{1: 10}", "{2: 20}"});
-  auto seqMap = std::make_shared<SequenceVector<ComplexType>>(
-      pool(),
-      3,
-      seqMapBase,
-      makeIndices({1, 2}),
-      SimpleVectorStats<ComplexType>{});
-  auto outSeqMap =
-      BaseVector::create<MapVector>(MAP(INTEGER(), BIGINT()), 3, pool());
-  outSeqMap->copy(seqMap.get(), 0, 0, 3);
-  test::assertEqualVectors(
-      makeMapVectorFromJson<int32_t, int64_t>(
-          {"{1: 10}", "{2: 20}", "{2: 20}"}),
-      outSeqMap);
-
-  // FlatMapVector::copyRanges from a dictionary over an unloaded LazyVector
-  // with an out-of-bounds unselected index.
-  auto flatMapBase = makeFlatMapVectorFromJson<int32_t, int64_t>(
-      {"{1: 10}", "{2: 20}", "{3: 30}"});
-  auto lazyFlatMap = std::make_shared<LazyVector>(
-      pool(),
-      flatMapBase->type(),
-      3,
-      std::make_unique<TestingLoader>(flatMapBase));
-  auto fmIndices = makeIndices({2, 1, 0});
-  auto dictLazyFm = wrapInDictionary(fmIndices, lazyFlatMap);
-  fmIndices->asMutable<vector_size_t>()[1] = 100'000'000;
-  auto outFlatMap = BaseVector::createEmptyLike(flatMapBase.get(), 3, pool());
-  std::vector<BaseVector::CopyRange> fmRanges{{0, 0, 1}, {2, 2, 1}};
-  outFlatMap->copyRanges(dictLazyFm.get(), fmRanges);
-  EXPECT_TRUE(outFlatMap->equalValueAt(flatMapBase.get(), 0, 2));
-  EXPECT_TRUE(outFlatMap->equalValueAt(flatMapBase.get(), 2, 0));
-
-  // ConstantVector over unloaded LazyVector copied into FlatMapVector.
-  auto flatMapWithNull =
-      makeFlatMapVectorFromJson<int32_t, int64_t>({"{1: 10}", "null"});
-  auto lazyFmWithNull = std::make_shared<LazyVector>(
-      pool(),
-      flatMapWithNull->type(),
-      2,
-      std::make_unique<TestingLoader>(flatMapWithNull));
-  auto constNullFm = std::make_shared<ConstantVector<ComplexType>>(
-      pool(), 2, 1, lazyFmWithNull);
-  auto outConstFm =
-      BaseVector::createEmptyLike(flatMapWithNull.get(), 2, pool());
-  outConstFm->copy(constNullFm.get(), SelectivityVector(2), nullptr);
-  EXPECT_TRUE(outConstFm->isNullAt(0));
-  EXPECT_TRUE(outConstFm->isNullAt(1));
 }
 
 TEST_F(VectorTest, containsNullAtIntegers) {

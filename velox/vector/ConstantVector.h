@@ -208,10 +208,6 @@ class ConstantVector final : public SimpleVector<T> {
     return this;
   }
 
-  bool isInitialized() const override {
-    return initialized_;
-  }
-
   const BaseVector* loadedVector() const override {
     return const_cast<ConstantVector<T>*>(this)->loadedVector();
   }

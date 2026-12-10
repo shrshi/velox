@@ -165,9 +165,7 @@ void FlatVector<T>::copyValuesAndNulls(
     return;
   }
 
-  if (source->isLazy() || source->isConstantEncoding()) {
-    source = source->loadedVector();
-  }
+  source = source->loadedVector();
   VELOX_CHECK_EQ(BaseVector::typeKind(), source->typeKind());
   VELOX_CHECK_GE(BaseVector::length_, rows.end());
   if (!toSourceRow) {
@@ -175,8 +173,7 @@ void FlatVector<T>::copyValuesAndNulls(
   }
 
   uint64_t* rawNulls = const_cast<uint64_t*>(BaseVector::rawNulls_);
-  if ((source->isFlatEncoding() || source->isConstantEncoding()) &&
-      source->mayHaveNulls()) {
+  if (source->mayHaveNulls()) {
     rawNulls = BaseVector::mutableRawNulls();
   }
 
@@ -272,11 +269,7 @@ void FlatVector<T>::copyValuesAndNulls(
     SelectivityVector sourceRows;
     const auto& rowsToDecode =
         detail::selectSourceRows(source->size(), rows, toSourceRow, sourceRows);
-    DecodedVector decoded;
-    detail::decodeForCopy(*source, rowsToDecode, decoded);
-    if (decoded.mayHaveNulls()) {
-      rawNulls = BaseVector::mutableRawNulls();
-    }
+    DecodedVector decoded(*source, rowsToDecode);
     if (toSourceRow == nullptr) {
       rows.applyToSelected([&](auto row) {
         if (!decoded.isNullAt(row)) {
@@ -330,64 +323,8 @@ void FlatVector<T>::copyRanges(
     return;
   }
 
-  if (source->isLazy() || source->isConstantEncoding() ||
-      source->encoding() == VectorEncoding::Simple::SEQUENCE) {
-    source = source->loadedVector();
-  }
+  source = source->loadedVector();
   VELOX_CHECK_EQ(BaseVector::typeKind(), source->typeKind());
-
-  if (source->encoding() == VectorEncoding::Simple::DICTIONARY &&
-      !source->isInitialized()) {
-    SelectivityVector sourceRows;
-    detail::selectSourceRows(source->size(), ranges, sourceRows);
-    if (!sourceRows.hasSelections()) {
-      return;
-    }
-    DecodedVector decoded;
-    detail::decodeForCopy(*source, sourceRows, decoded);
-
-    if constexpr (std::is_same_v<T, StringView>) {
-      if (BaseVector::pool_ != decoded.base()->pool()) {
-        applyToEachRow(ranges, [&](auto targetIndex, auto sourceIndex) {
-          if (decoded.isNullAt(sourceIndex)) {
-            this->setNull(targetIndex, true);
-          } else {
-            this->set(targetIndex, decoded.valueAt<StringView>(sourceIndex));
-          }
-        });
-        return;
-      }
-      acquireSharedStringBuffers(decoded.base());
-    }
-
-    uint64_t* rawNulls = const_cast<uint64_t*>(BaseVector::rawNulls_);
-    if (decoded.mayHaveNulls()) {
-      rawNulls = BaseVector::mutableRawNulls();
-    }
-    if (!values_) {
-      mutableRawValues();
-    }
-    uint64_t* rawBoolValues = nullptr;
-    if constexpr (std::is_same_v<T, bool>) {
-      rawBoolValues = reinterpret_cast<uint64_t*>(rawValues_);
-    }
-    applyToEachRow(ranges, [&](auto targetIndex, auto sourceIndex) {
-      if (!decoded.isNullAt(sourceIndex)) {
-        auto sourceValue = decoded.valueAt<T>(sourceIndex);
-        if constexpr (std::is_same_v<T, bool>) {
-          bits::setBit(rawBoolValues, targetIndex, sourceValue);
-        } else {
-          rawValues_[targetIndex] = sourceValue;
-        }
-        if (rawNulls) {
-          bits::clearNull(rawNulls, targetIndex);
-        }
-      } else {
-        bits::setNull(rawNulls, targetIndex);
-      }
-    });
-    return;
-  }
 
   if constexpr (std::is_same_v<T, StringView>) {
     auto leaf =
