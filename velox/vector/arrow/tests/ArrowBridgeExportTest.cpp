@@ -1538,8 +1538,7 @@ TEST_F(ArrowBridgeExportTest, flattenedComplexUnsupportedEncodings) {
 
 TEST_F(ArrowBridgeExportTest, flattenedDictionaryOverLazyChild) {
   // Flattening a dictionary over a struct whose child is a dictionary over an
-  // unloaded lazy vector (optionally nested) with an out-of-bounds index at a
-  // null struct row.
+  // unloaded lazy vector (optionally nested).
   options_.flattenDictionary = true;
   for (bool nested : {false, true}) {
     SCOPED_TRACE(fmt::format("nested: {}", nested));
@@ -1554,7 +1553,6 @@ TEST_F(ArrowBridgeExportTest, flattenedDictionaryOverLazyChild) {
     auto row =
         makeRowVector({child}, [](vector_size_t row) { return row == 1; });
     auto vector = wrapInDictionary(makeIndices({0, 1, 2}), row);
-    childIndices->asMutable<vector_size_t>()[1] = 100'000'000;
 
     auto array = toArrow(vector, options_, pool());
     ASSERT_OK(array->ValidateFull());

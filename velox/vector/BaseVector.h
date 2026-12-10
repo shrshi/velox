@@ -92,14 +92,6 @@ class BaseVector {
     return encoding() == VectorEncoding::Simple::LAZY;
   }
 
-  /// Returns true if the vector's internal wrapper state is initialized.
-  /// Uninitialized wrappers (e.g. a DictionaryVector or ConstantVector over an
-  /// unloaded LazyVector) must not have valueAt()/isNullAt()/wrappedIndex()
-  /// called directly.
-  virtual bool isInitialized() const {
-    return true;
-  }
-
   /// Whether this vector can hold a lazy vector, itself or underneath: a lazy
   /// vector, a dictionary, sequence or constant wrapper, or a row, whose
   /// children may be lazy. False means it holds none; true means
@@ -1160,13 +1152,6 @@ void selectSourceRows(
     vector_size_t sourceSize,
     const folly::Range<const BaseVector::CopyRange*>& ranges,
     SelectivityVector& sourceRows);
-
-/// Decodes 'rows' of 'source' into 'decoded' without calling loadedVector() on
-/// outer wrappers, loading any underlying LazyVector base instead.
-void decodeForCopy(
-    const BaseVector& source,
-    const SelectivityVector& rows,
-    DecodedVector& decoded);
 } // namespace detail
 
 /// Returns true if vector is a Lazy vector, possibly wrapped, that hasn't
