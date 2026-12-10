@@ -381,6 +381,7 @@ target_link_libraries(
   velox_cudf_join_fuzzer
   velox_join_fuzzer_lib
   velox_cudf_exec
+  velox_cudf_fuzzer_util
   velox_functions_prestosql
   velox_presto_serializer
 )

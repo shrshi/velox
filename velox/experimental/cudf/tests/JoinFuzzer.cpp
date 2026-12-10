@@ -25,8 +25,7 @@
 ///   ./velox_cudf_join_fuzzer --steps 100 --v=1
 
 #include "velox/exec/fuzzer/JoinFuzzer.h"
-#include "velox/experimental/cudf/CudfConfig.h"
-#include "velox/experimental/cudf/exec/ToCudf.h"
+#include "velox/experimental/cudf/tests/utils/CudfFuzzerUtil.h"
 
 #include "velox/common/file/FileSystems.h"
 #include "velox/common/memory/SharedArbitrator.h"
@@ -40,9 +39,6 @@
 
 #include <folly/init/Init.h>
 #include <gflags/gflags.h>
-
-#include <map>
-#include <set>
 
 DEFINE_int64(
     seed,
@@ -78,10 +74,7 @@ int main(int argc, char** argv) {
   folly::Init init(&argc, &argv);
   exec::test::setupMemory(FLAGS_allocator_capacity, FLAGS_arbitrator_capacity);
 
-  // Register cuDF with CPU fallback enabled.  Unsupported operators
-  // fall back to CPU transparently.
-  cudf_velox::CudfConfig::getInstance().allowCpuFallback = true;
-  cudf_velox::registerCudf();
+  cudf_velox::test::registerCudfAndCountOperators();
 
   std::shared_ptr<memory::MemoryPool> rootPool{
       memory::memoryManager()->addRootPool()};
@@ -103,27 +96,7 @@ int main(int argc, char** argv) {
     serializer::spark::UnsafeRowVectorSerde::registerNamedVectorSerde();
   }
 
-  // Count the tasks that ran each operator to show which operators ran on GPU
-  // and which fell back to CPU.
-  std::map<std::string, size_t> numTasksByOperator;
-  exec::joinFuzzer(
-      initialSeed,
-      std::move(referenceQueryRunner),
-      [&](const exec::TaskStats& stats) {
-        std::set<std::string> operatorTypes;
-        for (const auto& pipeline : stats.pipelineStats) {
-          for (const auto& op : pipeline.operatorStats) {
-            operatorTypes.insert(op.operatorType);
-          }
-        }
-        for (const auto& operatorType : operatorTypes) {
-          ++numTasksByOperator[operatorType];
-        }
-      });
-  LOG(INFO) << "Number of tasks that ran each operator:";
-  for (const auto& [operatorType, numTasks] : numTasksByOperator) {
-    LOG(INFO) << "  " << operatorType << ": " << numTasks;
-  }
+  exec::joinFuzzer(initialSeed, std::move(referenceQueryRunner));
 
-  cudf_velox::unregisterCudf();
+  cudf_velox::test::logOperatorCountsAndUnregisterCudf();
 }
