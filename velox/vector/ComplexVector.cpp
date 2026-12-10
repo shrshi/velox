@@ -204,6 +204,8 @@ void RowVector::copy(
         detail::selectSourceRows(source->size(), rows, toSourceRow, sourceRows);
     DecodedVector decodedSource(*source, rowsToDecode);
     if (decodedSource.isIdentityMapping()) {
+      VELOX_CHECK_EQ(
+          decodedSource.base()->encoding(), VectorEncoding::Simple::ROW);
       copy(decodedSource.base(), rows, toSourceRow);
       return;
     }
@@ -387,6 +389,7 @@ void RowVector::copyRanges(
   detail::selectSourceRows(source->size(), ranges, sourceRows);
   DecodedVector decoded(*source, sourceRows);
   if (decoded.isIdentityMapping()) {
+    VELOX_CHECK_EQ(decoded.base()->encoding(), VectorEncoding::Simple::ROW);
     copyRanges(decoded.base(), ranges);
     return;
   }

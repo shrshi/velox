@@ -1266,6 +1266,7 @@ const SelectivityVector& detail::selectSourceRows(
   sourceRows.resizeFill(sourceSize, false);
   rows.applyToSelected([&](vector_size_t row) {
     const auto sourceRow = toSourceRow[row];
+    VELOX_DCHECK_GE(sourceRow, 0);
     VELOX_DCHECK_GT(sourceSize, sourceRow);
     sourceRows.setValid(sourceRow, true);
   });
@@ -1280,6 +1281,8 @@ void detail::selectSourceRows(
   sourceRows.resizeFill(sourceSize, false);
   for (const auto& range : ranges) {
     if (range.count > 0) {
+      VELOX_DCHECK_GE(range.sourceIndex, 0);
+      VELOX_DCHECK_LE(range.sourceIndex + range.count, sourceSize);
       sourceRows.setValidRange(
           range.sourceIndex, range.sourceIndex + range.count, true);
     }
