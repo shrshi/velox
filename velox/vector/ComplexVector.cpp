@@ -200,16 +200,8 @@ void RowVector::copy(
     }
   } else {
     SelectivityVector sourceRows;
-    if (toSourceRow != nullptr) {
-      sourceRows.resizeFill(source->size(), false);
-      rows.applyToSelected([&](auto row) {
-        const auto idx = toSourceRow[row];
-        VELOX_DCHECK_GT(source->size(), idx);
-        sourceRows.setValid(idx, true);
-      });
-      sourceRows.updateBounds();
-    }
-    const auto& rowsToDecode = toSourceRow ? sourceRows : rows;
+    const auto& rowsToDecode =
+        detail::selectSourceRows(source->size(), rows, toSourceRow, sourceRows);
 
     DecodedVector decodedSource(*source, rowsToDecode, false);
     if (decodedSource.isIdentityMapping()) {

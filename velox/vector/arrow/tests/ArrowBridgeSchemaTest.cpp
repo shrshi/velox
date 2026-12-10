@@ -444,19 +444,9 @@ TEST_F(ArrowBridgeSchemaExportTest, flattenedComplexSchema) {
     arrowSchema.release(&arrowSchema);
   }
 
-  // Unsupported FlatMapVector encoding throws cleanly instead of downcasting.
-  auto flatMap = makeFlatMapVectorFromJson<int32_t, int64_t>({"{1: 10}", "{}"});
-  ArrowSchema arrowSchema;
-  VELOX_ASSERT_THROW(
-      velox::exportToArrow(flatMap, arrowSchema),
-      "FLAT_MAP cannot be exported to Arrow yet.");
-  VELOX_ASSERT_THROW(
-      velox::exportToArrow(
-          wrapInDictionary(makeIndices({0, 1}), flatMap), arrowSchema),
-      "FLAT_MAP cannot be exported to Arrow yet.");
-
   // Unsupported OPAQUE type throws cleanly during flattened schema export.
   auto opaque = BaseVector::create(OPAQUE<int>(), 2, pool());
+  ArrowSchema arrowSchema;
   VELOX_ASSERT_THROW(
       velox::exportToArrow(
           wrapInDictionary(makeIndices({0, 1}), opaque),

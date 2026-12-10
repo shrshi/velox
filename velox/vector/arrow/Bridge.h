@@ -46,9 +46,14 @@ struct ArrowOptions {
 
   VELOX_DECLARE_EMBEDDED_ENUM_NAME(VarTypeLayout);
 
-  // Flattening a dictionary or constant of a complex type flattens its entire
-  // subtree regardless of the other flag.
+  /// Export dictionary-encoded vectors as flat Arrow arrays instead of Arrow
+  /// dictionary arrays. For complex types (array, map, row), flattening a
+  /// dictionary flattens its entire subtree regardless of 'flattenConstant'.
   bool flattenDictionary{false};
+
+  /// Export constant-encoded vectors as flat Arrow arrays instead of Arrow
+  /// run-end encoded arrays. For complex types (array, map, row), flattening a
+  /// constant flattens its entire subtree regardless of 'flattenDictionary'.
   bool flattenConstant{false};
   TimestampUnit timestampUnit = TimestampUnit::kNano;
   std::optional<std::string> timestampTimeZone{std::nullopt};
