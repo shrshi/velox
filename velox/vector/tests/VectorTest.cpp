@@ -5141,6 +5141,27 @@ TEST_F(VectorTest, copyDecodesOnlySelectedSourceRows) {
   for (vector_size_t i = 0; i < 3; ++i) {
     EXPECT_TRUE(copiedNullRow->isNullAt(i));
   }
+
+  // RowVector::copy with a dictionary over an unloaded LazyVector child that
+  // has an out-of-bounds index at a null struct row.
+  auto lazy = makeLazyFlatVector<int64_t>(
+      3, [](vector_size_t r) { return (r + 1) * 10; });
+  auto lazyChildIndices = makeIndices({2, 1, 0});
+  auto lazyChild = wrapInDictionary(lazyChildIndices, lazy);
+  auto lazyRow =
+      makeRowVector({lazyChild}, [](vector_size_t r) { return r == 1; });
+  auto dictLazyRow = wrapInDictionary(makeIndices({0, 1, 2}), lazyRow);
+  lazyChildIndices->asMutable<vector_size_t>()[1] = 100'000'000;
+
+  auto copiedLazyRow =
+      BaseVector::create<RowVector>(lazyRow->type(), 3, pool());
+  copiedLazyRow->copy(dictLazyRow.get(), SelectivityVector(3), nullptr);
+  EXPECT_FALSE(copiedLazyRow->isNullAt(0));
+  EXPECT_TRUE(copiedLazyRow->isNullAt(1));
+  EXPECT_FALSE(copiedLazyRow->isNullAt(2));
+  auto* lazyCopiedChild = copiedLazyRow->childAt(0)->as<FlatVector<int64_t>>();
+  EXPECT_EQ(30, lazyCopiedChild->valueAt(0));
+  EXPECT_EQ(10, lazyCopiedChild->valueAt(2));
 }
 
 } // namespace

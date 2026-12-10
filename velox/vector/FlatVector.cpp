@@ -265,6 +265,50 @@ void FlatVector<StringView>::copy(
     return;
   }
 
+  if (isLazyNotLoaded(*source)) {
+    SelectivityVector sourceRows;
+    if (toSourceRow != nullptr) {
+      sourceRows.resizeFill(source->size(), false);
+      rows.applyToSelected([&](vector_size_t row) {
+        const auto sourceRow = toSourceRow[row];
+        VELOX_DCHECK_GT(source->size(), sourceRow);
+        sourceRows.setValid(sourceRow, true);
+      });
+      sourceRows.updateBounds();
+    } else {
+      VELOX_CHECK_GE(source->size(), rows.end());
+    }
+    DecodedVector decoded(*source, toSourceRow ? sourceRows : rows, false);
+    SelectivityVector nonNullRows(rows.end(), false);
+    BufferPtr baseIndices;
+    vector_size_t* rawBaseIndices = nullptr;
+    if (!decoded.isIdentityMapping() || toSourceRow != nullptr) {
+      baseIndices = allocateIndices(rows.end(), BaseVector::pool_);
+      rawBaseIndices = baseIndices->asMutable<vector_size_t>();
+    }
+    rows.applyToSelected([&](vector_size_t row) {
+      const auto sourceRow = toSourceRow ? toSourceRow[row] : row;
+      if (decoded.isNullAt(sourceRow)) {
+        setNull(row, true);
+      } else {
+        nonNullRows.setValid(row, true);
+        if (rawBaseIndices) {
+          rawBaseIndices[row] = decoded.index(sourceRow);
+        }
+      }
+    });
+    nonNullRows.updateBounds();
+    if (!nonNullRows.hasSelections()) {
+      return;
+    }
+    const auto* base = decoded.base();
+    if (base->isLazy()) {
+      base = base->loadedVector();
+    }
+    copy(base, nonNullRows, rawBaseIndices);
+    return;
+  }
+
   auto leaf = source->wrappedVector()->asUnchecked<SimpleVector<StringView>>();
 
   if (pool_ == leaf->pool()) {

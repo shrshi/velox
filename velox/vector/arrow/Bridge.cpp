@@ -1745,17 +1745,17 @@ void exportToArrowImpl(
       indices = allocateIndices(count, pool);
       rawIndices = indices->asMutable<vector_size_t>();
     }
-    vector_size_t outRow = 0;
-    rows.apply([&](vector_size_t srcRow) {
-      if (isNull(rawParentNulls, srcRow)) {
-        flat->setNull(outRow, true);
+    vector_size_t outputRow = 0;
+    rows.apply([&](vector_size_t sourceRow) {
+      if (isNull(rawParentNulls, sourceRow)) {
+        flat->setNull(outputRow, true);
       } else {
-        rowsToCopy.setValid(outRow, true);
+        rowsToCopy.setValid(outputRow, true);
         if (rawIndices) {
-          rawIndices[outRow] = srcRow;
+          rawIndices[outputRow] = sourceRow;
         }
       }
-      ++outRow;
+      ++outputRow;
     });
     rowsToCopy.updateBounds();
     if (rowsToCopy.hasSelections()) {

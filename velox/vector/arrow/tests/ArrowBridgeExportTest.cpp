@@ -1408,6 +1408,8 @@ TEST_F(ArrowBridgeExportTest, flattenedNestedEncodings) {
       makeArrayVectorFromJson<int64_t>({"[1, 2]", "null", "[]", "[3, null]"});
   auto map = makeMapVectorFromJson<int32_t, int64_t>(
       {"{1: 10}", "null", "{2: 20, 3: null}", "{}"});
+  auto flatMap = makeFlatMapVectorFromJson<int32_t, int64_t>(
+      {"{1: 10}", "null", "{2: 20, 3: null}", "{}"});
   auto row = makeRowVector(
       {makeFlatVector<int32_t>({1, 2, 3, 4}),
        wrapInDictionary(
@@ -1437,6 +1439,7 @@ TEST_F(ArrowBridgeExportTest, flattenedNestedEncodings) {
            dictionary(makeNullConstant(TypeKind::BIGINT, 4)),
            dictionary(array),
            dictionary(map),
+           dictionary(flatMap),
            dictionary(row),
            dictionary(wrapInDictionary(makeIndicesInReverse(4), array)),
            dictionary(BaseVector::wrapInConstant(4, 2, row)),
@@ -1525,10 +1528,6 @@ TEST_F(ArrowBridgeExportTest, flattenedComplexOverlappingSelection) {
 TEST_F(ArrowBridgeExportTest, flattenedComplexUnsupportedEncodings) {
   options_.flattenDictionary = true;
 
-  auto flatMap = makeFlatMapVectorFromJson<int32_t, int64_t>({"{1: 10}", "{}"});
-  auto dictFlatMap = wrapInDictionary(makeIndices({1, 0}), flatMap);
-  testRoundTrip(dictFlatMap);
-
   auto opaque = BaseVector::create(OPAQUE<int>(), 2, pool());
   auto dictOpaque = wrapInDictionary(makeIndices({1, 0}), opaque);
   ArrowArray arrowArray;
@@ -1539,7 +1538,8 @@ TEST_F(ArrowBridgeExportTest, flattenedComplexUnsupportedEncodings) {
 
 TEST_F(ArrowBridgeExportTest, flattenedDictionaryOverLazyChild) {
   // Flattening a dictionary over a struct whose child is a dictionary over an
-  // unloaded lazy vector (optionally nested).
+  // unloaded lazy vector (optionally nested) with an out-of-bounds index at a
+  // null struct row.
   options_.flattenDictionary = true;
   for (bool nested : {false, true}) {
     SCOPED_TRACE(fmt::format("nested: {}", nested));
@@ -1554,6 +1554,7 @@ TEST_F(ArrowBridgeExportTest, flattenedDictionaryOverLazyChild) {
     auto row =
         makeRowVector({child}, [](vector_size_t row) { return row == 1; });
     auto vector = wrapInDictionary(makeIndices({0, 1, 2}), row);
+    childIndices->asMutable<vector_size_t>()[1] = 100'000'000;
 
     auto array = toArrow(vector, options_, pool());
     ASSERT_OK(array->ValidateFull());
