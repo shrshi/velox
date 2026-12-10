@@ -1138,6 +1138,27 @@ inline uint64_t BaseVector::byteSize<UnknownValue>(vector_size_t) {
 
 namespace detail {
 bool isLazyNotLoadedImpl(const BaseVector& vector);
+
+/// Returns the source rows referenced by 'rows' through 'toSourceRow',
+/// populating 'sourceRows' when 'toSourceRow' is non-null.
+inline const SelectivityVector& selectSourceRows(
+    vector_size_t sourceSize,
+    const SelectivityVector& rows,
+    const vector_size_t* toSourceRow,
+    SelectivityVector& sourceRows) {
+  if (toSourceRow == nullptr) {
+    VELOX_CHECK_GE(sourceSize, rows.end());
+    return rows;
+  }
+  sourceRows.resizeFill(sourceSize, false);
+  rows.applyToSelected([&](vector_size_t row) {
+    const auto sourceRow = toSourceRow[row];
+    VELOX_DCHECK_GT(sourceSize, sourceRow);
+    sourceRows.setValid(sourceRow, true);
+  });
+  sourceRows.updateBounds();
+  return sourceRows;
+}
 } // namespace detail
 
 /// Returns true if vector is a Lazy vector, possibly wrapped, that hasn't

@@ -165,6 +165,41 @@ void FlatVector<T>::copyValuesAndNulls(
     return;
   }
 
+  if (isLazyNotLoaded(*source)) {
+    SelectivityVector sourceRows;
+    const auto& rowsToDecode =
+        detail::selectSourceRows(source->size(), rows, toSourceRow, sourceRows);
+    DecodedVector decoded(*source, rowsToDecode, false);
+    SelectivityVector nonNullRows(rows.end(), false);
+    BufferPtr baseIndices;
+    vector_size_t* rawBaseIndices = nullptr;
+    if (!decoded.isIdentityMapping() || toSourceRow != nullptr) {
+      baseIndices = allocateIndices(rows.end(), BaseVector::pool_);
+      rawBaseIndices = baseIndices->asMutable<vector_size_t>();
+    }
+    rows.applyToSelected([&](auto row) {
+      const auto sourceRow = toSourceRow ? toSourceRow[row] : row;
+      if (decoded.isNullAt(sourceRow)) {
+        this->setNull(row, true);
+      } else {
+        nonNullRows.setValid(row, true);
+        if (rawBaseIndices) {
+          rawBaseIndices[row] = decoded.index(sourceRow);
+        }
+      }
+    });
+    nonNullRows.updateBounds();
+    if (!nonNullRows.hasSelections()) {
+      return;
+    }
+    const auto* base = decoded.base();
+    if (base->isLazy()) {
+      base = base->loadedVector();
+    }
+    copyValuesAndNulls(base, nonNullRows, rawBaseIndices);
+    return;
+  }
+
   source = source->loadedVector();
   VELOX_CHECK_EQ(BaseVector::typeKind(), source->typeKind());
   VELOX_CHECK_GE(BaseVector::length_, rows.end());
@@ -266,7 +301,10 @@ void FlatVector<T>::copyValuesAndNulls(
 
     rows.clearNulls(rawNulls);
   } else {
-    DecodedVector decoded(*source);
+    SelectivityVector sourceRows;
+    const auto& rowsToDecode =
+        detail::selectSourceRows(source->size(), rows, toSourceRow, sourceRows);
+    DecodedVector decoded(*source, rowsToDecode);
     if (toSourceRow == nullptr) {
       rows.applyToSelected([&](auto row) {
         if (!decoded.isNullAt(row)) {
@@ -280,7 +318,7 @@ void FlatVector<T>::copyValuesAndNulls(
       });
 
       if (rawNulls != nullptr) {
-        auto* sourceNulls = decoded.nulls();
+        auto* sourceNulls = decoded.nulls(&rows);
         if (sourceNulls == nullptr) {
           rows.clearNulls(rawNulls);
         } else {
@@ -317,6 +355,48 @@ void FlatVector<T>::copyRanges(
     const folly::Range<const BaseVector::CopyRange*>& ranges) {
   if (source->typeKind() == TypeKind::UNKNOWN) {
     BaseVector::setNulls(BaseVector::mutableRawNulls(), ranges, true);
+    return;
+  }
+
+  if (isLazyNotLoaded(*source)) {
+    SelectivityVector sourceRows(source->size(), false);
+    applyToEachRange(
+        ranges, [&](auto /*targetIndex*/, auto sourceIndex, auto count) {
+          if (count > 0) {
+            sourceRows.setValidRange(sourceIndex, sourceIndex + count, true);
+          }
+        });
+    sourceRows.updateBounds();
+    if (!sourceRows.hasSelections()) {
+      return;
+    }
+    DecodedVector decoded(*source, sourceRows, false);
+    std::vector<BaseVector::CopyRange> baseRanges;
+    baseRanges.reserve(ranges.size());
+    applyToEachRow(ranges, [&](auto targetIndex, auto sourceIndex) {
+      if (decoded.isNullAt(sourceIndex)) {
+        this->setNull(targetIndex, true);
+        return;
+      }
+      const auto baseIndex = decoded.index(sourceIndex);
+      if (!baseRanges.empty() &&
+          baseRanges.back().sourceIndex + baseRanges.back().count ==
+              baseIndex &&
+          baseRanges.back().targetIndex + baseRanges.back().count ==
+              targetIndex) {
+        ++baseRanges.back().count;
+      } else {
+        baseRanges.push_back({baseIndex, targetIndex, 1});
+      }
+    });
+    if (baseRanges.empty()) {
+      return;
+    }
+    const auto* base = decoded.base();
+    if (base->isLazy()) {
+      base = base->loadedVector();
+    }
+    copyRanges(base, baseRanges);
     return;
   }
 
