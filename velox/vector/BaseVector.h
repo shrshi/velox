@@ -1141,24 +1141,24 @@ bool isLazyNotLoadedImpl(const BaseVector& vector);
 
 /// Returns the source rows referenced by 'rows' through 'toSourceRow',
 /// populating 'sourceRows' when 'toSourceRow' is non-null.
-inline const SelectivityVector& selectSourceRows(
+const SelectivityVector& selectSourceRows(
     vector_size_t sourceSize,
     const SelectivityVector& rows,
     const vector_size_t* toSourceRow,
-    SelectivityVector& sourceRows) {
-  if (toSourceRow == nullptr) {
-    VELOX_CHECK_GE(sourceSize, rows.end());
-    return rows;
-  }
-  sourceRows.resizeFill(sourceSize, false);
-  rows.applyToSelected([&](vector_size_t row) {
-    const auto sourceRow = toSourceRow[row];
-    VELOX_DCHECK_GT(sourceSize, sourceRow);
-    sourceRows.setValid(sourceRow, true);
-  });
-  sourceRows.updateBounds();
-  return sourceRows;
-}
+    SelectivityVector& sourceRows);
+
+/// Populates 'sourceRows' with the source rows referenced by 'ranges'.
+void selectSourceRows(
+    vector_size_t sourceSize,
+    const folly::Range<const BaseVector::CopyRange*>& ranges,
+    SelectivityVector& sourceRows);
+
+/// Decodes 'rows' of 'source' into 'decoded' without calling loadedVector() on
+/// outer wrappers, loading any underlying LazyVector base instead.
+void decodeForCopy(
+    const BaseVector& source,
+    const SelectivityVector& rows,
+    DecodedVector& decoded);
 } // namespace detail
 
 /// Returns true if vector is a Lazy vector, possibly wrapped, that hasn't
