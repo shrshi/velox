@@ -19,7 +19,6 @@
 #include <charconv>
 #include <cstring>
 #include <limits>
-#include <numeric>
 
 #include "velox/buffer/Buffer.h"
 #include "velox/common/EnumDefine.h"
@@ -29,7 +28,6 @@
 #include "velox/vector/ComplexVector.h"
 #include "velox/vector/DictionaryVector.h"
 #include "velox/vector/FlatVector.h"
-#include "velox/vector/LazyVector.h"
 #include "velox/vector/VectorTypeUtils.h"
 #include "velox/vector/arrow/Abi.h"
 
@@ -1712,7 +1710,7 @@ void exportConstant(
 }
 
 // Whether 'vec' is a dictionary or constant of a complex type that 'options'
-// flatten. Such a vector is exported as a flat copy, see flattenRows().
+// flatten. Such a vector is exported as a flat copy.
 bool isFlattenedComplex(const BaseVector& vec, const ArrowOptions& options) {
   if (vec.type()->isPrimitiveType()) {
     return false;
@@ -1724,139 +1722,6 @@ bool isFlattenedComplex(const BaseVector& vec, const ArrowOptions& options) {
       return options.flattenConstant;
     default:
       return false;
-  }
-}
-
-// Returns a flat vector of 'size' rows where selected row 'i' is copied from
-// 'vec[indices ? indices[i] : i]' and unselected rows are null. Decodes only
-// referenced rows so children under a null struct are never read.
-VectorPtr flattenRows(
-    const BaseVector& vec,
-    vector_size_t size,
-    const SelectivityVector& rows,
-    const vector_size_t* indices,
-    memory::MemoryPool* pool) {
-  auto indexAt = [indices](vector_size_t row) {
-    return indices ? indices[row] : row;
-  };
-  SelectivityVector rowsToDecode(vec.size(), false);
-  rows.applyToSelected(
-      [&](vector_size_t row) { rowsToDecode.setValid(indexAt(row), true); });
-  rowsToDecode.updateBounds();
-  DecodedVector decoded(vec, rowsToDecode, false);
-
-  auto nulls = allocateNulls(size, pool, bits::kNull);
-  auto baseIndices = allocateIndices(size, pool);
-  auto* rawNulls = nulls->asMutable<uint64_t>();
-  auto* rawBaseIndices = baseIndices->asMutable<vector_size_t>();
-  SelectivityVector nonNullRows(size, false);
-  rows.applyToSelected([&](vector_size_t row) {
-    const auto srcRow = indexAt(row);
-    if (!decoded.isNullAt(srcRow)) {
-      bits::clearNull(rawNulls, row);
-      rawBaseIndices[row] = decoded.index(srcRow);
-      nonNullRows.setValid(row, true);
-    }
-  });
-  nonNullRows.updateBounds();
-
-  const auto& base = *decoded.base();
-  if (base.encoding() == VectorEncoding::Simple::LAZY) {
-    const auto& lazy = *base.asUnchecked<LazyVector>();
-    if (!lazy.isLoaded()) {
-      SelectivityVector lazyRows(lazy.size(), false);
-      nonNullRows.applyToSelected([&](vector_size_t row) {
-        lazyRows.setValid(rawBaseIndices[row], true);
-      });
-      lazyRows.updateBounds();
-      std::vector<vector_size_t> rowNumbers;
-      rowNumbers.reserve(lazyRows.countSelected());
-      lazyRows.applyToSelected(
-          [&](vector_size_t row) { rowNumbers.push_back(row); });
-      lazy.load(rowNumbers, nullptr);
-    }
-    return flattenRows(
-        *lazy.loadedVector(), size, nonNullRows, rawBaseIndices, pool);
-  }
-
-  // Scalar bases are flat or constant; constant bases (including null complex
-  // constants) are handled here too.
-  if (vec.type()->isPrimitiveType() || base.isConstantEncoding()) {
-    auto flat = BaseVector::create(vec.type(), size, pool);
-    if (nonNullRows.hasSelections()) {
-      flat->copy(&base, nonNullRows, rawBaseIndices);
-    }
-    flat->setNulls(nulls);
-    return flat;
-  }
-
-  switch (base.encoding()) {
-    case VectorEncoding::Simple::ROW: {
-      std::vector<VectorPtr> children;
-      for (const auto& child : base.asUnchecked<RowVector>()->children()) {
-        VELOX_CHECK_NOT_NULL(child);
-        children.push_back(
-            flattenRows(*child, size, nonNullRows, rawBaseIndices, pool));
-      }
-      return std::make_shared<RowVector>(
-          pool, vec.type(), nulls, size, std::move(children));
-    }
-    case VectorEncoding::Simple::ARRAY:
-    case VectorEncoding::Simple::MAP: {
-      // Copy the elements of the rows, one after the other.
-      const auto& arrays = *base.asUnchecked<ArrayVectorBase>();
-      auto offsets = allocateOffsets(size, pool);
-      auto sizes = allocateSizes(size, pool);
-      auto* rawOffsets = offsets->asMutable<vector_size_t>();
-      auto* rawSizes = sizes->asMutable<vector_size_t>();
-      vector_size_t numElements = 0;
-      for (vector_size_t row = 0; row < size; ++row) {
-        rawOffsets[row] = numElements;
-        if (nonNullRows.isValid(row)) {
-          rawSizes[row] = arrays.sizeAt(rawBaseIndices[row]);
-          numElements = checkedPlus(numElements, rawSizes[row]);
-        }
-      }
-      auto elementIndices = allocateIndices(numElements, pool);
-      auto* rawElementIndices = elementIndices->asMutable<vector_size_t>();
-      nonNullRows.applyToSelected([&](vector_size_t row) {
-        std::iota(
-            rawElementIndices + rawOffsets[row],
-            rawElementIndices + rawOffsets[row] + rawSizes[row],
-            arrays.offsetAt(rawBaseIndices[row]));
-      });
-      const SelectivityVector allElements(numElements);
-      auto flattenElements = [&](const BaseVector& elements) {
-        return flattenRows(
-            elements, numElements, allElements, rawElementIndices, pool);
-      };
-
-      if (base.encoding() == VectorEncoding::Simple::ARRAY) {
-        return std::make_shared<ArrayVector>(
-            pool,
-            vec.type(),
-            nulls,
-            size,
-            offsets,
-            sizes,
-            flattenElements(*base.asUnchecked<ArrayVector>()->elements()));
-      }
-      const auto& maps = *base.asUnchecked<MapVector>();
-      return std::make_shared<MapVector>(
-          pool,
-          vec.type(),
-          nulls,
-          size,
-          offsets,
-          sizes,
-          flattenElements(*maps.mapKeys()),
-          flattenElements(*maps.mapValues()));
-    }
-    default:
-      VELOX_NYI(
-          "Conversion of {} of {} is not supported yet.",
-          base.encoding(),
-          base.typeKind());
   }
 }
 
@@ -1872,6 +1737,7 @@ void exportToArrowImpl(
     const auto* rawParentNulls =
         parentNulls ? parentNulls->as<uint64_t>() : nullptr;
     const auto count = rows.count();
+    auto flat = BaseVector::create(vec.type(), count, pool);
     SelectivityVector rowsToCopy(count, false);
     BufferPtr indices;
     vector_size_t* rawIndices = nullptr;
@@ -1881,7 +1747,9 @@ void exportToArrowImpl(
     }
     vector_size_t outRow = 0;
     rows.apply([&](vector_size_t srcRow) {
-      if (!isNull(rawParentNulls, srcRow)) {
+      if (isNull(rawParentNulls, srcRow)) {
+        flat->setNull(outRow, true);
+      } else {
         rowsToCopy.setValid(outRow, true);
         if (rawIndices) {
           rawIndices[outRow] = srcRow;
@@ -1890,7 +1758,9 @@ void exportToArrowImpl(
       ++outRow;
     });
     rowsToCopy.updateBounds();
-    auto flat = flattenRows(vec, count, rowsToCopy, rawIndices, pool);
+    if (rowsToCopy.hasSelections()) {
+      flat->copy(&vec, rowsToCopy, rawIndices);
+    }
     exportToArrowImpl(
         *flat, Selection(flat->size()), options, out, pool, nullptr);
     return;

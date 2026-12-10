@@ -266,7 +266,17 @@ void FlatVector<T>::copyValuesAndNulls(
 
     rows.clearNulls(rawNulls);
   } else {
-    DecodedVector decoded(*source);
+    SelectivityVector sourceRows;
+    if (toSourceRow != nullptr) {
+      sourceRows.resizeFill(source->size(), false);
+      rows.applyToSelected([&](auto row) {
+        const auto sourceRow = toSourceRow[row];
+        VELOX_DCHECK_GT(source->size(), sourceRow);
+        sourceRows.setValid(sourceRow, true);
+      });
+      sourceRows.updateBounds();
+    }
+    DecodedVector decoded(*source, toSourceRow ? sourceRows : rows);
     if (toSourceRow == nullptr) {
       rows.applyToSelected([&](auto row) {
         if (!decoded.isNullAt(row)) {
@@ -280,7 +290,7 @@ void FlatVector<T>::copyValuesAndNulls(
       });
 
       if (rawNulls != nullptr) {
-        auto* sourceNulls = decoded.nulls();
+        auto* sourceNulls = decoded.nulls(&rows);
         if (sourceNulls == nullptr) {
           rows.clearNulls(rawNulls);
         } else {

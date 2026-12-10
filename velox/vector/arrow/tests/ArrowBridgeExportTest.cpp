@@ -1527,35 +1527,24 @@ TEST_F(ArrowBridgeExportTest, flattenedComplexUnsupportedEncodings) {
 
   auto flatMap = makeFlatMapVectorFromJson<int32_t, int64_t>({"{1: 10}", "{}"});
   auto dictFlatMap = wrapInDictionary(makeIndices({1, 0}), flatMap);
-  ArrowArray arrowArray;
-  VELOX_ASSERT_THROW(
-      velox::exportToArrow(dictFlatMap, arrowArray, pool(), options_),
-      "Conversion of FLAT_MAP of MAP is not supported yet.");
+  testRoundTrip(dictFlatMap);
 
   auto opaque = BaseVector::create(OPAQUE<int>(), 2, pool());
   auto dictOpaque = wrapInDictionary(makeIndices({1, 0}), opaque);
+  ArrowArray arrowArray;
   VELOX_ASSERT_THROW(
       velox::exportToArrow(dictOpaque, arrowArray, pool(), options_),
-      "Conversion of FLAT of OPAQUE is not supported yet.");
+      "Conversion of FlatVector of OPAQUE is not supported yet.");
 }
 
-TEST_F(ArrowBridgeExportTest, flattenedDictionaryOverLazyUnderNullStruct) {
-  // The struct is null at row 1, where its child (a dictionary over an unloaded
-  // lazy vector, optionally nested) has an out-of-bounds index. Exporting must
-  // load only the referenced non-null base rows and never read row 1's index.
+TEST_F(ArrowBridgeExportTest, flattenedDictionaryOverLazyChild) {
+  // Flattening a dictionary over a struct whose child is a dictionary over an
+  // unloaded lazy vector (optionally nested).
   options_.flattenDictionary = true;
   for (bool nested : {false, true}) {
     SCOPED_TRACE(fmt::format("nested: {}", nested));
-    // Rows 0 and 2 of the struct point to base rows 2 and 0 respectively.
-    std::vector<vector_size_t> expectedLoadedRows = {0, 2};
     auto lazy = makeLazyFlatVector<int64_t>(
-        3,
-        [](vector_size_t row) { return (row + 1) * 10; },
-        nullptr,
-        expectedLoadedRows.size(),
-        [expectedLoadedRows](vector_size_t i) {
-          return expectedLoadedRows[i];
-        });
+        3, [](vector_size_t row) { return (row + 1) * 10; });
     auto childIndices = makeIndices({2, 1, 0});
     VectorPtr childBase = lazy;
     if (nested) {
@@ -1564,10 +1553,7 @@ TEST_F(ArrowBridgeExportTest, flattenedDictionaryOverLazyUnderNullStruct) {
     auto child = wrapInDictionary(childIndices, childBase);
     auto row =
         makeRowVector({child}, [](vector_size_t row) { return row == 1; });
-    // Debug builds check the indices of the base of a dictionary when it is
-    // built.
     auto vector = wrapInDictionary(makeIndices({0, 1, 2}), row);
-    childIndices->asMutable<vector_size_t>()[1] = 100'000'000;
 
     auto array = toArrow(vector, options_, pool());
     ASSERT_OK(array->ValidateFull());

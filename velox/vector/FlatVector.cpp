@@ -272,7 +272,19 @@ void FlatVector<StringView>::copy(
     copyValuesAndNulls(source, rows, toSourceRow);
     acquireSharedStringBuffers(source);
   } else {
-    DecodedVector decoded(*source);
+    SelectivityVector sourceRows;
+    if (toSourceRow != nullptr) {
+      sourceRows.resizeFill(source->size(), false);
+      rows.applyToSelected([&](vector_size_t row) {
+        const auto sourceRow = toSourceRow[row];
+        VELOX_DCHECK_GT(source->size(), sourceRow);
+        sourceRows.setValid(sourceRow, true);
+      });
+      sourceRows.updateBounds();
+    } else {
+      VELOX_CHECK_GE(source->size(), rows.end());
+    }
+    DecodedVector decoded(*source, toSourceRow ? sourceRows : rows);
     uint64_t* rawNulls = const_cast<uint64_t*>(BaseVector::rawNulls_);
     if (decoded.mayHaveNulls()) {
       rawNulls = BaseVector::mutableRawNulls();

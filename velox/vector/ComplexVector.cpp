@@ -156,6 +156,9 @@ void RowVector::copy(
     const BaseVector* source,
     const SelectivityVector& rows,
     const vector_size_t* toSourceRow) {
+  if (!rows.hasSelections()) {
+    return;
+  }
   if (source->typeKind() == TypeKind::UNKNOWN) {
     rows.applyToSelected([&](auto row) { setNull(row, true); });
     return;
@@ -163,14 +166,25 @@ void RowVector::copy(
 
   // Copy non-null values.
   SelectivityVector nonNullRows = rows;
+  SelectivityVector sourceRows;
   if (!toSourceRow) {
     VELOX_CHECK_GE(source->size(), rows.end());
+  } else {
+    sourceRows.resizeFill(source->size(), false);
+    rows.applyToSelected([&](auto row) {
+      const auto idx = toSourceRow[row];
+      VELOX_DCHECK_GT(source->size(), idx);
+      sourceRows.setValid(idx, true);
+    });
+    sourceRows.updateBounds();
   }
+  const auto& rowsToDecode = toSourceRow ? sourceRows : rows;
 
-  DecodedVector decodedSource(*source);
+  DecodedVector decodedSource(*source, rowsToDecode);
   if (decodedSource.isIdentityMapping()) {
-    if (source->mayHaveNulls()) {
-      auto* rawNulls = source->loadedVector()->rawNulls();
+    auto rowSource = source->loadedVector()->as<RowVector>();
+    if (rowSource->mayHaveNulls()) {
+      auto* rawNulls = rowSource->rawNulls();
       rows.applyToSelected([&](auto row) {
         auto idx = toSourceRow ? toSourceRow[row] : row;
         VELOX_DCHECK_GT(source->size(), idx);
@@ -181,53 +195,55 @@ void RowVector::copy(
       nonNullRows.updateBounds();
     }
 
-    auto rowSource = source->loadedVector()->as<RowVector>();
-    for (auto i = 0; i < childrenSize_; ++i) {
-      if (rowSource->childAt(i)) {
-        BaseVector::ensureWritable(
-            rows, type()->asRow().childAt(i), pool(), children_[i]);
-        children_[i]->copy(
-            rowSource->childAt(i)->loadedVector(), nonNullRows, toSourceRow);
-      } else {
-        children_[i].reset();
+    if (nonNullRows.hasSelections()) {
+      for (auto i = 0; i < childrenSize_; ++i) {
+        if (rowSource->childAt(i)) {
+          BaseVector::ensureWritable(
+              rows, type()->asRow().childAt(i), pool(), children_[i]);
+          children_[i]->copy(
+              rowSource->childAt(i)->loadedVector(), nonNullRows, toSourceRow);
+        } else {
+          children_[i].reset();
+        }
       }
     }
   } else {
-    auto nulls = decodedSource.nulls(nullptr);
-
-    if (nulls) {
+    if (decodedSource.mayHaveNulls()) {
       rows.applyToSelected([&](auto row) {
         auto idx = toSourceRow ? toSourceRow[row] : row;
         VELOX_DCHECK_GT(source->size(), idx);
-        if (bits::isBitNull(nulls, idx)) {
+        if (decodedSource.isNullAt(idx)) {
           nonNullRows.setValid(row, false);
         }
       });
       nonNullRows.updateBounds();
     }
 
-    // Copy baseSource[indices[toSource[row]]] into row.
-    auto indices = decodedSource.indices();
-    BufferPtr mappedIndices;
-    vector_size_t* rawMappedIndices = nullptr;
-    if (toSourceRow) {
-      mappedIndices = AlignedBuffer::allocate<vector_size_t>(rows.end(), pool_);
-      rawMappedIndices = mappedIndices->asMutable<vector_size_t>();
-      nonNullRows.applyToSelected(
-          [&](auto row) { rawMappedIndices[row] = indices[toSourceRow[row]]; });
-    }
-
-    auto baseSource = decodedSource.base()->as<RowVector>();
-    for (auto i = 0; i < childrenSize_; ++i) {
-      if (baseSource->childAt(i)) {
-        BaseVector::ensureWritable(
-            rows, type()->asRow().childAt(i), pool(), children_[i]);
-        children_[i]->copy(
-            baseSource->childAt(i)->loadedVector(),
-            nonNullRows,
-            rawMappedIndices ? rawMappedIndices : indices);
-      } else {
-        children_[i].reset();
+    if (nonNullRows.hasSelections()) {
+      // Copy baseSource[indices[toSource[row]]] into row.
+      auto indices = decodedSource.indices();
+      BufferPtr mappedIndices;
+      vector_size_t* rawMappedIndices = nullptr;
+      if (toSourceRow) {
+        mappedIndices =
+            AlignedBuffer::allocate<vector_size_t>(rows.end(), pool_);
+        rawMappedIndices = mappedIndices->asMutable<vector_size_t>();
+        nonNullRows.applyToSelected([&](auto row) {
+          rawMappedIndices[row] = indices[toSourceRow[row]];
+        });
+      }
+      auto baseSource = decodedSource.base()->as<RowVector>();
+      for (auto i = 0; i < childrenSize_; ++i) {
+        if (baseSource->childAt(i)) {
+          BaseVector::ensureWritable(
+              rows, type()->asRow().childAt(i), pool(), children_[i]);
+          children_[i]->copy(
+              baseSource->childAt(i)->loadedVector(),
+              nonNullRows,
+              rawMappedIndices ? rawMappedIndices : indices);
+        } else {
+          children_[i].reset();
+        }
       }
     }
   }
@@ -237,7 +253,7 @@ void RowVector::copy(
   }
 
   // Copy nulls.
-  if (source->mayHaveNulls()) {
+  if (decodedSource.mayHaveNulls()) {
     SelectivityVector nullRows = rows;
     nullRows.deselect(nonNullRows);
     if (nullRows.hasSelections()) {
@@ -293,10 +309,18 @@ void RowVector::copyRanges(
   }
 
   auto maxTargetIndex = std::numeric_limits<vector_size_t>::min();
-  applyToEachRange(
-      ranges, [&](auto targetIndex, auto /*sourceIndex*/, auto count) {
-        maxTargetIndex = std::max(maxTargetIndex, targetIndex + count);
-      });
+  SelectivityVector sourceRows(source->size(), false);
+  applyToEachRange(ranges, [&](auto targetIndex, auto sourceIndex, auto count) {
+    if (count > 0) {
+      maxTargetIndex = std::max(maxTargetIndex, targetIndex + count);
+      sourceRows.setValidRange(sourceIndex, sourceIndex + count, true);
+    }
+  });
+  sourceRows.updateBounds();
+  if (!sourceRows.hasSelections()) {
+    return;
+  }
+
   SelectivityVector rows(maxTargetIndex, false);
   applyToEachRange(
       ranges, [&](auto targetIndex, auto /*sourceIndex*/, auto count) {
@@ -308,14 +332,18 @@ void RowVector::copyRanges(
         rows, type()->asRow().childAt(i), pool(), children_[i]);
   }
 
-  DecodedVector decoded(*source);
+  DecodedVector decoded(*source, sourceRows);
   if (decoded.isIdentityMapping() && !decoded.mayHaveNulls()) {
     if (rawNulls_) {
       setNulls(mutableRawNulls(), ranges, false);
     }
     auto* rowSource = source->loadedVector()->as<RowVector>();
     for (int i = 0; i < children_.size(); ++i) {
-      children_[i]->copyRanges(rowSource->childAt(i)->loadedVector(), ranges);
+      if (rowSource->childAt(i)) {
+        children_[i]->copyRanges(rowSource->childAt(i)->loadedVector(), ranges);
+      } else {
+        children_[i].reset();
+      }
     }
   } else {
     std::vector<BaseVector::CopyRange> baseRanges;
@@ -340,10 +368,16 @@ void RowVector::copyRanges(
       }
     });
 
-    auto* rowSource = decoded.base()->as<RowVector>();
-    for (int i = 0; i < children_.size(); ++i) {
-      children_[i]->copyRanges(
-          rowSource->childAt(i)->loadedVector(), baseRanges);
+    if (!baseRanges.empty()) {
+      auto* rowSource = decoded.base()->as<RowVector>();
+      for (int i = 0; i < children_.size(); ++i) {
+        if (rowSource->childAt(i)) {
+          children_[i]->copyRanges(
+              rowSource->childAt(i)->loadedVector(), baseRanges);
+        } else {
+          children_[i].reset();
+        }
+      }
     }
   }
 }

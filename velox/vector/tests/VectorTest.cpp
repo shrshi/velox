@@ -5071,5 +5071,77 @@ TEST_F(VectorTest, createMapOfArraysVectorWithNullRows) {
   EXPECT_EQ(elements->valueAt(arrays->offsetAt(1)), 30);
 }
 
+TEST_F(VectorTest, copyDecodesOnlySelectedSourceRows) {
+  // Dictionary with an out-of-bounds index at row 1 (not selected).
+  auto indices = makeIndices({0, 1, 2});
+  auto dictInt =
+      wrapInDictionary(indices, makeFlatVector<int64_t>({10, 20, 30}));
+  auto dictStr = wrapInDictionary(
+      indices,
+      makeFlatVector<std::string>(
+          {"a", "b", "a string that is longer than inline"}));
+  auto row = makeRowVector({dictInt}, [](vector_size_t r) { return r == 1; });
+  // Debug builds validate the base of a dictionary when it is built.
+  auto dictRow = wrapInDictionary(makeIndices({0, 1, 2}), row);
+  indices->asMutable<vector_size_t>()[1] = 100'000'000;
+
+  SelectivityVector rows(3, true);
+  rows.setValid(1, false);
+  rows.updateBounds();
+
+  // FlatVector::copy without toSourceRow.
+  auto flatInt = BaseVector::create<FlatVector<int64_t>>(BIGINT(), 3, pool());
+  flatInt->copy(dictInt.get(), rows, nullptr);
+  EXPECT_EQ(10, flatInt->valueAt(0));
+  EXPECT_EQ(30, flatInt->valueAt(2));
+
+  // FlatVector::copy with toSourceRow.
+  auto toSource = makeIndices({2, 0});
+  SelectivityVector twoRows(2);
+  auto flatIntMapped =
+      BaseVector::create<FlatVector<int64_t>>(BIGINT(), 2, pool());
+  flatIntMapped->copy(dictInt.get(), twoRows, toSource->as<vector_size_t>());
+  EXPECT_EQ(30, flatIntMapped->valueAt(0));
+  EXPECT_EQ(10, flatIntMapped->valueAt(1));
+
+  // FlatVector<StringView>::copy across pools.
+  auto otherPool = rootPool_->addLeafChild("otherPool");
+  auto flatStr =
+      BaseVector::create<FlatVector<StringView>>(VARCHAR(), 3, otherPool.get());
+  flatStr->copy(dictStr.get(), rows, nullptr);
+  EXPECT_EQ("a", flatStr->valueAt(0).str());
+  EXPECT_EQ("a string that is longer than inline", flatStr->valueAt(2).str());
+
+  // RowVector::copy and copyRanges with a null struct row hiding an
+  // out-of-bounds child index.
+  auto copiedRow = BaseVector::create<RowVector>(row->type(), 3, pool());
+  copiedRow->copy(dictRow.get(), SelectivityVector(3), nullptr);
+  EXPECT_FALSE(copiedRow->isNullAt(0));
+  EXPECT_TRUE(copiedRow->isNullAt(1));
+  EXPECT_FALSE(copiedRow->isNullAt(2));
+  auto* copiedChild = copiedRow->childAt(0)->as<FlatVector<int64_t>>();
+  EXPECT_EQ(10, copiedChild->valueAt(0));
+  EXPECT_EQ(30, copiedChild->valueAt(2));
+
+  auto copiedRowRanges = BaseVector::create<RowVector>(row->type(), 3, pool());
+  std::vector<BaseVector::CopyRange> ranges{{0, 0, 3}};
+  copiedRowRanges->copyRanges(dictRow.get(), ranges);
+  EXPECT_FALSE(copiedRowRanges->isNullAt(0));
+  EXPECT_TRUE(copiedRowRanges->isNullAt(1));
+  EXPECT_FALSE(copiedRowRanges->isNullAt(2));
+  EXPECT_EQ(
+      10, copiedRowRanges->childAt(0)->as<FlatVector<int64_t>>()->valueAt(0));
+  EXPECT_EQ(
+      30, copiedRowRanges->childAt(0)->as<FlatVector<int64_t>>()->valueAt(2));
+
+  // RowVector::copy from a null constant of ROW type.
+  auto nullConstRow = BaseVector::createNullConstant(row->type(), 3, pool());
+  auto copiedNullRow = BaseVector::create<RowVector>(row->type(), 3, pool());
+  copiedNullRow->copy(nullConstRow.get(), SelectivityVector(3), nullptr);
+  for (vector_size_t i = 0; i < 3; ++i) {
+    EXPECT_TRUE(copiedNullRow->isNullAt(i));
+  }
+}
+
 } // namespace
 } // namespace facebook::velox
