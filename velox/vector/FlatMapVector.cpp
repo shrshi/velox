@@ -22,6 +22,7 @@
 #include "velox/vector/FlatMapVector.h"
 
 #include "velox/common/base/RuntimeMetrics.h"
+#include "velox/vector/ConstantVector.h"
 #include "velox/vector/DecodedVector.h"
 #include "velox/vector/FlatVector.h"
 #include "velox/vector/SimpleVector.h"
@@ -973,7 +974,44 @@ void FlatMapVector::copyRanges(
     return;
   }
 
-  source = source->loadedVector();
+  if (source->isConstantEncoding() && !source->isInitialized()) {
+    const auto constantIndex =
+        source->asUnchecked<ConstantVector<ComplexType>>()->index();
+    vector_size_t totalRows = 0;
+    for (const auto& range : ranges) {
+      totalRows += range.count;
+    }
+    std::vector<CopyRange> constantRanges;
+    constantRanges.reserve(totalRows);
+    applyToEachRow(ranges, [&](auto targetIndex, auto /*sourceIndex*/) {
+      constantRanges.push_back({constantIndex, targetIndex, 1});
+    });
+    copyRanges(source->valueVector().get(), constantRanges);
+    return;
+  }
+
+  if (source->isLazy() || !source->isInitialized()) {
+    SelectivityVector sourceRows;
+    detail::selectSourceRows(source->size(), ranges, sourceRows);
+    if (!sourceRows.hasSelections()) {
+      return;
+    }
+    DecodedVector decoded;
+    detail::decodeForCopy(*source, sourceRows, decoded);
+    std::vector<CopyRange> baseRanges;
+    baseRanges.reserve(ranges.size());
+    applyToEachRow(ranges, [&](auto targetIndex, auto sourceIndex) {
+      if (decoded.isNullAt(sourceIndex)) {
+        setNull(targetIndex, true);
+      } else {
+        baseRanges.push_back({decoded.index(sourceIndex), targetIndex, 1});
+      }
+    });
+    if (!baseRanges.empty()) {
+      copyRanges(decoded.base(), baseRanges);
+    }
+    return;
+  }
 
   // An UNKNOWN or null constant source may have no map under it, so check for
   // it first.
