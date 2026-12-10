@@ -14,8 +14,10 @@
  * limitations under the License.
  */
 
+#include "velox/experimental/cudf/CudfConfig.h"
 #include "velox/experimental/cudf/CudfNoDefaults.h"
 #include "velox/experimental/cudf/connectors/hive/BufferedInputDataSource.h"
+#include "velox/experimental/cudf/connectors/hive/CudfHiveTimestamp.h"
 #include "velox/experimental/cudf/connectors/hive/CudfSplitReader.h"
 #include "velox/experimental/cudf/exec/GpuResources.h"
 #include "velox/experimental/cudf/exec/VeloxCudfInterop.h"
@@ -51,6 +53,7 @@
 #include <nvtx3/nvtx3.hpp>
 
 #include <algorithm>
+#include <cstring>
 #include <limits>
 #include <memory>
 #include <numeric>
@@ -152,29 +155,6 @@ std::unique_ptr<cudf::column> castDecimalColumns(
   return col;
 }
 
-// Recursively casts each timestamp leaf to 'target'. TIMESTAMP_DAYS represents
-// DATE and keeps its type.
-std::unique_ptr<cudf::column> castTimestampColumns(
-    std::unique_ptr<cudf::column> column,
-    cudf::data_type target,
-    cuda::stream_ref stream,
-    rmm::device_async_resource_ref mr) {
-  if (cudf::is_timestamp(column->type()) &&
-      column->type().id() != cudf::type_id::TIMESTAMP_DAYS) {
-    if (column->type() != target) {
-      return cudf::cast(column->view(), target, stream, withTempMr(mr));
-    }
-  } else if (column->num_children() > 0) {
-    return rebuildWithTransformedChildren(
-        std::move(column), [&](auto& children) {
-          for (auto& child : children) {
-            child = castTimestampColumns(std::move(child), target, stream, mr);
-          }
-        });
-  }
-  return column;
-}
-
 } // namespace
 
 std::unique_ptr<cudf::table> castDecimalColumnsToVeloxTypes(
@@ -194,12 +174,6 @@ std::unique_ptr<cudf::table> castDecimalColumnsToVeloxTypes(
         std::move(columns[columnIndex]), columnTypes[i], stream, mr);
   }
   return std::make_unique<cudf::table>(std::move(columns));
-}
-
-cudf::type_id constantTimestampType(
-    const CudfHiveConfig& config,
-    const config::ConfigBase* session) {
-  return config.timestampTypeSession(session).id();
 }
 
 CudfSplitReader::CudfSplitReader(
@@ -228,8 +202,8 @@ CudfSplitReader::CudfSplitReader(
       connectorQueryCtx_(connectorQueryCtx),
       ioStatistics_(ioStatistics),
       ioStats_(ioStats),
-      sessionTimestampType_(cudfHiveConfig->timestampTypeSession(
-          connectorQueryCtx->sessionProperties())),
+      sessionTimestampType_(
+          cudf::data_type{CudfConfig::getInstance().timestampUnit}),
       cudfHiveConfig_(cudfHiveConfig),
       pool_(connectorQueryCtx->memoryPool()),
       baseReaderOpts_(pool_),
@@ -267,6 +241,7 @@ CudfSplitReader::CudfSplitReader(
       hiveConfig.maxCoalescedDistanceBytes(sessionProperties));
   caseInsensitiveColumnNames_ =
       hiveConfig.isFileColumnNamesReadAsLowerCase(sessionProperties);
+  readTimestampPrecision_ = hiveConfig.readTimestampUnit(sessionProperties);
 }
 
 CudfSplitReader::~CudfSplitReader() {
@@ -336,19 +311,6 @@ std::pair<std::size_t, std::size_t> CudfSplitReader::computeSplitRowRange()
     const {
   // Note: This function implements the same logic as cuDF's hybrid scan
   // reader's `filter_row_groups_with_byte_range()` API
-  const auto rowGroupOffset = [](const auto& rowGroup) {
-    if (rowGroup.file_offset.has_value()) {
-      return rowGroup.file_offset.value();
-    }
-    if (rowGroup.columns.front().file_offset != 0) {
-      return rowGroup.columns.front().file_offset;
-    }
-    const auto& column = rowGroup.columns.front().meta_data;
-    return column.dictionary_page_offset != 0
-        ? std::min(column.dictionary_page_offset, column.data_page_offset)
-        : column.data_page_offset;
-  };
-
   std::size_t startRow{0};
   std::size_t numRows{0};
   for (const auto& rowGroup : fileMetaDatas_.front().row_groups) {
@@ -413,15 +375,20 @@ std::optional<CudfSplitReader::TableChunk> CudfSplitReader::next(
   }
 
   // Filters applied in readNextChunk() compare at the read units; callers see
-  // only the session unit.
-  if (nativeTimestampType_) {
-    auto columns = chunkOpt->table->release();
-    for (auto& column : columns) {
-      column = castTimestampColumns(
-          std::move(column), sessionTimestampType_, stream_, get_output_mr());
+  // the configured cuDF timestamp unit floored to the CPU reader precision for
+  // physical file columns (injected partition constants keep full precision).
+  auto columns = chunkOpt->table->release();
+  for (size_t i = 0; i < columns.size(); ++i) {
+    if (!isInjectedOutputColumn(i)) {
+      columns[i] = normalizeTimestampColumn(
+          std::move(columns[i]),
+          sessionTimestampType_,
+          readTimestampPrecision_,
+          stream_,
+          get_output_mr());
     }
-    chunkOpt->table = std::make_unique<cudf::table>(std::move(columns));
   }
+  chunkOpt->table = std::make_unique<cudf::table>(std::move(columns));
 
   TotalScanTimeCallbackData* callbackData =
       new TotalScanTimeCallbackData{startTimeUs, ioStatistics_};
@@ -848,6 +815,15 @@ void CudfSplitReader::createCudfReader() {
       fileMetaDatas_.size(),
       1,
       "cuDF parquet reader supports a single parquet metadata per split");
+
+  checkParquetTimestampStats(
+      fileMetaDatas_.front(),
+      split_->filePath,
+      split_->start,
+      split_->size(),
+      readColumnNames_,
+      caseInsensitiveColumnNames_,
+      sessionTimestampType_.id());
 
   const auto* sessionProperties = connectorQueryCtx_->sessionProperties();
   chunkReadLimit_ =

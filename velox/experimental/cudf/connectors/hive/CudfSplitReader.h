@@ -59,13 +59,6 @@ std::unique_ptr<cudf::table> castDecimalColumnsToVeloxTypes(
     cuda::stream_ref stream,
     rmm::device_async_resource_ref mr);
 
-/// Returns the type a TIMESTAMP constant takes to match the split reader's
-/// timestamp columns: the session's timestamp type setting, or the connector's
-/// when the session sets none. Unsupported units are rejected by the config.
-cudf::type_id constantTimestampType(
-    const CudfHiveConfig& config,
-    const config::ConfigBase* session);
-
 class CudfSplitReader : public NvtxHelper {
  public:
   CudfSplitReader(
@@ -193,6 +186,13 @@ class CudfSplitReader : public NvtxHelper {
   // Return whether the pushdown filter was built for the current split.
   bool hasSplitSpecificPushdownFilter() const;
 
+  // Returns true if the output column at 'columnIndex' was injected (e.g. an
+  // Iceberg partition constant) rather than read from the Parquet file, so
+  // reader timestamp precision flooring must not be applied to it.
+  virtual bool isInjectedOutputColumn(size_t /*columnIndex*/) const {
+    return false;
+  }
+
   std::shared_ptr<CudfHiveConnectorSplit> split_;
   std::shared_ptr<const ::facebook::velox::connector::hive::HiveTableHandle>
       tableHandle_;
@@ -237,8 +237,13 @@ class CudfSplitReader : public NvtxHelper {
   // filtering, EMPTY for their native units.
   std::optional<cudf::data_type> nativeTimestampType_;
 
-  // The session's timestamp type, which callers see timestamps as.
+  // The configured cuDF timestamp unit (CudfConfig::timestampUnit), which
+  // callers see timestamps as.
   const cudf::data_type sessionTimestampType_;
+
+  // The CPU reader timestamp precision (3=ms, 6=us, 9=ns) from
+  // HiveConfig::readTimestampUnit.
+  uint8_t readTimestampPrecision_{3};
 
  private:
   // Stores row group indices for one Parquet source.

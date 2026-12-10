@@ -15,6 +15,7 @@
  */
 
 #include "velox/experimental/cudf/CudfNoDefaults.h"
+#include "velox/experimental/cudf/connectors/hive/CudfHiveTimestamp.h"
 #include "velox/experimental/cudf/connectors/hive/iceberg/CudfDeletionVectorReader.h"
 #include "velox/experimental/cudf/connectors/hive/iceberg/CudfIcebergDeletionHelpers.h"
 #include "velox/experimental/cudf/connectors/hive/iceberg/CudfIcebergFilterTransform.h"
@@ -765,7 +766,8 @@ void CudfIcebergSplitReader::applyEqualityDeletes(cudf::table_view input) {
         readColumnNames_,
         deleteMaskView_,
         stream_,
-        sessionTimestampType_);
+        sessionTimestampType_,
+        readTimestampPrecision_);
   }
 }
 
@@ -868,8 +870,7 @@ void CudfIcebergSplitReader::adaptColumns() {
         [](const auto& a, const auto& b) {
           return a.outputIndex < b.outputIndex;
         });
-    injectedTimestampType_ = constantTimestampType(
-        cudfHiveConfig(), connectorQueryCtx_->sessionProperties());
+    injectedTimestampType_ = constantTimestampType();
   }
 }
 
