@@ -25,11 +25,11 @@
 /// Usage:
 ///   ./velox_cudf_mark_distinct_fuzzer --steps 100 --v=1
 
-#include "velox/exec/fuzzer/MarkDistinctFuzzer.h"
-#include "velox/experimental/cudf/tests/utils/CudfFuzzerUtil.h"
+#include "velox/experimental/cudf/tests/utils/CudfFuzzerSetup.h"
 
 #include "velox/common/memory/SharedArbitrator.h"
 #include "velox/exec/fuzzer/FuzzerUtil.h"
+#include "velox/exec/fuzzer/MarkDistinctFuzzer.h"
 #include "velox/exec/fuzzer/ReferenceQueryRunner.h"
 #include "velox/functions/prestosql/aggregates/RegisterAggregateFunctions.h"
 
@@ -65,12 +65,12 @@ using namespace facebook::velox;
 
 int main(int argc, char** argv) {
   // cuDF MarkDistinct does not spill, so spilling runs repeat the non-spilling
-  // GPU runs. Disable them unless requested on the command line.
+  // GPU runs. Disable them unless requested on the command line (--help still
+  // shows default: true, currently: false).
   FLAGS_enable_spill = false;
   folly::Init init(&argc, &argv);
   exec::test::setupMemory(FLAGS_allocator_capacity, FLAGS_arbitrator_capacity);
   aggregate::prestosql::registerAllAggregateFunctions();
-  cudf_velox::test::registerCudfAndCountOperators();
   std::shared_ptr<memory::MemoryPool> rootPool{
       memory::memoryManager()->addRootPool()};
   auto referenceQueryRunner = exec::test::setupReferenceQueryRunner(
@@ -79,6 +79,6 @@ int main(int argc, char** argv) {
       "mark_distinct_fuzzer",
       FLAGS_req_timeout_ms);
   const size_t initialSeed = FLAGS_seed == 0 ? std::time(nullptr) : FLAGS_seed;
+  cudf_velox::test::CudfFuzzerSetup cudfSetup;
   exec::markDistinctFuzzer(initialSeed, std::move(referenceQueryRunner));
-  cudf_velox::test::logOperatorCountsAndUnregisterCudf();
 }
