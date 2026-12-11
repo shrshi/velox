@@ -64,6 +64,7 @@ DEFINE_int64(allocator_capacity, 8L << 30, "Allocator capacity in bytes.");
 DEFINE_int64(arbitrator_capacity, 6L << 30, "Arbitrator capacity in bytes.");
 
 DECLARE_bool(enable_spill);
+DECLARE_int32(batch_size);
 
 using namespace facebook::velox;
 
@@ -94,6 +95,6 @@ int main(int argc, char** argv) {
     serializer::spark::UnsafeRowVectorSerde::registerNamedVectorSerde();
   }
 
-  cudf_velox::test::CudfFuzzerSetup cudfSetup;
+  cudf_velox::test::CudfFuzzerSetup cudfSetup(FLAGS_batch_size);
   exec::joinFuzzer(initialSeed, std::move(referenceQueryRunner));
 }

@@ -76,7 +76,7 @@ class TopNRowNumberTest : public OperatorTestBase {
     // Preserve input batch boundaries so split inputs exercise candidate
     // merges.
     auto task = AssertQueryBuilder(plan, duckDbQueryRunner_)
-                    .config(cudf_velox::CudfFromVelox::kGpuBatchSizeRows, "1")
+                    .config(cudf_velox::CudfConfig::kCudfGpuBatchSizeRows, "1")
                     .assertResults(duckDbSql);
     ASSERT_TRUE(wasCudfTopNRowNumberUsed(task));
     ASSERT_FALSE(wasCpuTopNRowNumberUsed(task));
@@ -87,7 +87,7 @@ class TopNRowNumberTest : public OperatorTestBase {
     auto expected = AssertQueryBuilder(plan).copyResults(pool());
     cudf_velox::registerCudf();
     auto task = AssertQueryBuilder(plan)
-                    .config(cudf_velox::CudfFromVelox::kGpuBatchSizeRows, "1")
+                    .config(cudf_velox::CudfConfig::kCudfGpuBatchSizeRows, "1")
                     .assertResults(expected);
     ASSERT_TRUE(wasCudfTopNRowNumberUsed(task));
     ASSERT_FALSE(wasCpuTopNRowNumberUsed(task));
@@ -233,7 +233,7 @@ TEST_F(TopNRowNumberTest, largeOutput) {
                         .planNode();
         auto task =
             AssertQueryBuilder(plan, duckDbQueryRunner_)
-                .config(cudf_velox::CudfFromVelox::kGpuBatchSizeRows, "1000")
+                .config(cudf_velox::CudfConfig::kCudfGpuBatchSizeRows, "1000")
                 .config(core::QueryConfig::kPreferredOutputBatchBytes, "1024")
                 .assertResults(
                     fmt::format(
@@ -357,7 +357,7 @@ TEST_F(TopNRowNumberTest, partialAndFinal) {
                         .planNode();
         auto task =
             AssertQueryBuilder(plan, duckDbQueryRunner_)
-                .config(cudf_velox::CudfFromVelox::kGpuBatchSizeRows, "100")
+                .config(cudf_velox::CudfConfig::kCudfGpuBatchSizeRows, "100")
                 .config(
                     core::QueryConfig::kAbandonPartialTopNRowNumberMinRows,
                     std::to_string(minRows))
@@ -745,7 +745,7 @@ TEST_F(TopNRowNumberTest, allPeers) {
                       .planNode();
       auto task =
           AssertQueryBuilder(plan)
-              .config(cudf_velox::CudfFromVelox::kGpuBatchSizeRows, "1000")
+              .config(cudf_velox::CudfConfig::kCudfGpuBatchSizeRows, "1000")
               .assertTypeAndNumRows(plan->outputType(), kNumRows);
       ASSERT_TRUE(wasCudfTopNRowNumberUsed(task));
       ASSERT_FALSE(wasCpuTopNRowNumberUsed(task));
