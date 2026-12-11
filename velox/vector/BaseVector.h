@@ -57,6 +57,11 @@ struct VectorValidateOptions {
   /// can modify how it's handled by downstream code-paths.
   bool loadLazy = false;
 
+  /// Optional null bitmap from enclosing RowVector(s). Positions marked null
+  /// here are skipped when validating child indices/offsets because child
+  /// values under a null struct are undefined.
+  const uint64_t* parentNulls = nullptr;
+
   /// Any optional checks you want to execute on the vector.
   std::function<void(const BaseVector&)> callback;
 };

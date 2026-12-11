@@ -198,7 +198,8 @@ void DictionaryVector<T>::validate(const VectorValidateOptions& options) const {
   VELOX_CHECK_GE(indices_->size(), indicesByteSize);
   for (auto i = 0; i < BaseVector::length_; ++i) {
     const bool isNull =
-        BaseVector::rawNulls_ && bits::isBitNull(BaseVector::rawNulls_, i);
+        (BaseVector::rawNulls_ && bits::isBitNull(BaseVector::rawNulls_, i)) ||
+        (options.parentNulls && bits::isBitNull(options.parentNulls, i));
     if (isNull) {
       continue;
     }
@@ -215,7 +216,9 @@ void DictionaryVector<T>::validate(const VectorValidateOptions& options) const {
         "Dictionary index must be less than base vector's size. Index: {}.",
         i);
   }
-  dictionaryValues_->validate(options);
+  auto baseOptions = options;
+  baseOptions.parentNulls = nullptr;
+  dictionaryValues_->validate(baseOptions);
 }
 
 } // namespace facebook::velox

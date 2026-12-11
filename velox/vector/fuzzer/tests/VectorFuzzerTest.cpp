@@ -558,6 +558,42 @@ TEST_F(VectorFuzzerTest, fuzzDataBehindNulls) {
     }
     EXPECT_TRUE(sawNull);
   }
+
+  // RowVectors: at null rows of a RowVector, dictionary children carry
+  // out-of-range indices and array/map children carry out-of-range
+  // offsets/sizes, while validate() (which propagates parent nulls) still
+  // passes.
+  {
+    VectorFuzzer::Options opts;
+    opts.nullRatio = 0.5;
+    opts.dictionaryHasNulls = false;
+    opts.fuzzDataBehindRowNulls = true;
+    VectorFuzzer fuzzer(opts, pool());
+
+    auto dictChild =
+        fuzzer.fuzzDictionary(fuzzer.fuzzFlat(BIGINT(), kSize), kSize);
+    auto arrChild = fuzzer.fuzzArray(fuzzer.fuzzFlat(BIGINT(), kSize), kSize);
+    auto row = fuzzer.fuzzRow({dictChild, arrChild}, kSize);
+    ASSERT_NO_THROW(row->validate({}));
+    ASSERT_NO_THROW(fuzzer.fuzzDictionary(row, kSize)->validate({}));
+
+    const uint64_t* rawNulls = row->rawNulls();
+    ASSERT_TRUE(rawNulls != nullptr);
+    const auto* rawIndices = row->childAt(0)->wrapInfo()->as<vector_size_t>();
+    const auto* arr = row->childAt(1)->as<ArrayVector>();
+    const auto elemBound = arr->elements()->size();
+    bool sawNull = false;
+    for (vector_size_t i = 0; i < kSize; ++i) {
+      if (bits::isBitNull(rawNulls, i)) {
+        sawNull = true;
+        EXPECT_GE(rawIndices[i], kSize)
+            << "null struct row " << i << " should have out-of-range index";
+        EXPECT_GT(arr->offsetAt(i), elemBound)
+            << "null struct row " << i << " should have out-of-range offset";
+      }
+    }
+    EXPECT_TRUE(sawNull);
+  }
 }
 
 TEST_F(VectorFuzzerTest, verifyEmptyContainersGenerated) {

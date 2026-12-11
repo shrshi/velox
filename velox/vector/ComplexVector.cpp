@@ -650,12 +650,27 @@ void RowVector::validate(const VectorValidateOptions& options) const {
     lastNonNullIndex = bits::findLastBit(nulls_->as<uint64_t>(), 0, size());
   }
 
+  BufferPtr combinedNulls;
+  auto childOptions = options;
+  if (rawNulls_ && options.parentNulls) {
+    combinedNulls = allocateNulls(size(), pool_, bits::kNotNull);
+    bits::andBits(
+        combinedNulls->asMutable<uint64_t>(),
+        options.parentNulls,
+        rawNulls_,
+        0,
+        size());
+    childOptions.parentNulls = combinedNulls->as<uint64_t>();
+  } else if (rawNulls_) {
+    childOptions.parentNulls = rawNulls_;
+  }
+
   for (auto& child : children_) {
     // TODO: Currently we arent checking for null children on ROWs
     // since there are cases in SelectiveStructReader/DWIO/Koski where
     // ROW Vectors with null children are created.
     if (child != nullptr) {
-      child->validate(options);
+      child->validate(childOptions);
       if (child->size() < size()) {
         VELOX_CHECK_NOT_NULL(
             nulls_,
@@ -998,7 +1013,8 @@ void ArrayVectorBase::validateArrayVectorBase(
   VELOX_CHECK_GE(offsets_->size(), bufferByteSize);
   for (auto i = 0; i < BaseVector::length_; ++i) {
     const bool isNull =
-        BaseVector::rawNulls_ && bits::isBitNull(BaseVector::rawNulls_, i);
+        (BaseVector::rawNulls_ && bits::isBitNull(BaseVector::rawNulls_, i)) ||
+        (options.parentNulls && bits::isBitNull(options.parentNulls, i));
     if (isNull || rawSizes_[i] == 0) {
       continue;
     }
@@ -1300,7 +1316,9 @@ VectorPtr ArrayVector::slice(vector_size_t offset, vector_size_t length) const {
 
 void ArrayVector::validate(const VectorValidateOptions& options) const {
   ArrayVectorBase::validateArrayVectorBase(options, elements_->size());
-  elements_->validate(options);
+  auto childOptions = options;
+  childOptions.parentNulls = nullptr;
+  elements_->validate(childOptions);
 }
 
 void ArrayVector::copyRanges(
@@ -1624,8 +1642,10 @@ VectorPtr MapVector::slice(vector_size_t offset, vector_size_t length) const {
 void MapVector::validate(const VectorValidateOptions& options) const {
   ArrayVectorBase::validateArrayVectorBase(
       options, std::min(keys_->size(), values_->size()));
-  keys_->validate(options);
-  values_->validate(options);
+  auto childOptions = options;
+  childOptions.parentNulls = nullptr;
+  keys_->validate(childOptions);
+  values_->validate(childOptions);
 }
 
 void MapVector::copyRanges(
