@@ -61,8 +61,13 @@ class CudfFuzzerSetup::OperatorCounter : public exec::TaskListener {
   folly::Synchronized<std::map<std::string, size_t>> numTasksByOperator_;
 };
 
-CudfFuzzerSetup::CudfFuzzerSetup() {
-  CudfConfig::getInstance().allowCpuFallback = true;
+CudfFuzzerSetup::CudfFuzzerSetup(std::optional<int32_t> gpuBatchSizeRows) {
+  auto& config = CudfConfig::getInstance();
+  config.allowCpuFallback = true;
+  if (gpuBatchSizeRows.has_value()) {
+    savedGpuBatchSizeRows_ = config.gpuBatchSizeRows;
+    config.gpuBatchSizeRows = *gpuBatchSizeRows;
+  }
   registerCudf();
   operatorCounter_ = std::make_shared<OperatorCounter>();
   VELOX_CHECK(exec::registerTaskListener(operatorCounter_));
@@ -75,6 +80,9 @@ CudfFuzzerSetup::~CudfFuzzerSetup() {
   operatorCounter_->logCounts();
   operatorCounter_.reset();
   unregisterCudf();
+  if (savedGpuBatchSizeRows_.has_value()) {
+    CudfConfig::getInstance().gpuBatchSizeRows = *savedGpuBatchSizeRows_;
+  }
 }
 
 } // namespace facebook::velox::cudf_velox::test
