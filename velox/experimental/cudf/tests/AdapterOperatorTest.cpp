@@ -30,6 +30,8 @@
 #include "velox/functions/prestosql/registration/RegistrationFunctions.h"
 #include "velox/type/tests/utils/CustomTypesForTesting.h"
 
+#include <folly/ScopeGuard.h>
+
 using namespace facebook::velox;
 using namespace facebook::velox::exec;
 using namespace facebook::velox::exec::test;
@@ -427,6 +429,55 @@ TEST_F(AdapterOperatorTest, fromVeloxRejectsDeviceInput) {
   VELOX_ASSERT_THROW(
       AssertQueryBuilder(plan).copyResults(pool()),
       "CudfFromVelox received a device-resident CudfVector");
+}
+
+TEST_F(AdapterOperatorTest, fromVeloxUsesCudfConfigGpuBatchSizeRowsDefault) {
+  auto& config = cudf_velox::CudfConfig::getInstance();
+  const auto savedBatchSizeRows = config.gpuBatchSizeRows;
+  auto guard = folly::makeGuard([&config, savedBatchSizeRows] {
+    config.gpuBatchSizeRows = savedBatchSizeRows;
+  });
+
+  std::vector<RowVectorPtr> inputs;
+  for (int64_t i = 0; i < 6; ++i) {
+    inputs.push_back(makeNamedRowVector("c0", makeFlatVector<int64_t>({i})));
+  }
+  auto expected =
+      makeNamedRowVector("x", makeFlatVector<int64_t>({1, 2, 3, 4, 5, 6}));
+
+  core::PlanNodeId projNodeId;
+  auto plan = PlanBuilder()
+                  .values(inputs)
+                  .project({"c0 + 1 as x"})
+                  .capturePlanNodeId(projNodeId)
+                  .planNode();
+
+  config.gpuBatchSizeRows = 2;
+
+  {
+    std::shared_ptr<exec::Task> task;
+    auto results = AssertQueryBuilder(plan).copyResults(pool(), task);
+    facebook::velox::test::assertEqualVectors(expected, results);
+
+    auto stats = toPlanStats(task->taskStats());
+    auto& projStats = stats.at(projNodeId);
+    ASSERT_EQ(projStats.operatorStats.count("CudfFromVelox"), 1);
+    EXPECT_GT(projStats.operatorStats.at("CudfFromVelox")->outputVectors, 1);
+  }
+
+  {
+    std::shared_ptr<exec::Task> task;
+    auto results =
+        AssertQueryBuilder(plan)
+            .config(cudf_velox::CudfFromVelox::kGpuBatchSizeRows, "1000")
+            .copyResults(pool(), task);
+    facebook::velox::test::assertEqualVectors(expected, results);
+
+    auto stats = toPlanStats(task->taskStats());
+    auto& projStats = stats.at(projNodeId);
+    ASSERT_EQ(projStats.operatorStats.count("CudfFromVelox"), 1);
+    EXPECT_EQ(projStats.operatorStats.at("CudfFromVelox")->outputVectors, 1);
+  }
 }
 
 // A declared key with custom comparison keeps the operator on CPU.

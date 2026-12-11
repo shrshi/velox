@@ -1744,6 +1744,10 @@ Note: These configurations are experimental and subject to change.
      - string
      - ns
      - Timestamp precision unit for cuDF timestamp types. Valid values are: "s" (seconds), "ms" (milliseconds), "us" (microseconds), "ns" (nanoseconds). This controls the precision of timestamp data when converting between Velox and cuDF formats.
+   * - velox.cudf.gpu_batch_size_rows
+     - integer
+     - 100000
+     - Target batch size in rows when converting Velox CPU vectors to cuDF GPU vectors in ``CudfFromVelox``. Sets the process-wide default via ``CudfConfig`` and can be overridden per query via query config.
 
 Cudf Hive Connector Configuration (Experimental)
 ------------------------------------------------

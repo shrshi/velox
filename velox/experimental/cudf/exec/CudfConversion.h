@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include "velox/experimental/cudf/CudfConfig.h"
 #include "velox/experimental/cudf/exec/CudfOperator.h"
 #include "velox/experimental/cudf/vector/CudfVector.h"
 
@@ -32,7 +33,7 @@ namespace facebook::velox::cudf_velox {
 class CudfFromVelox : public CudfOperatorBase {
  public:
   static constexpr const char* kGpuBatchSizeRows =
-      "velox.cudf.gpu_batch_size_rows";
+      CudfConfig::kCudfGpuBatchSizeRows;
 
   CudfFromVelox(
       int32_t operatorId,
