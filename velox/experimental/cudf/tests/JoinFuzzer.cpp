@@ -68,8 +68,8 @@ DECLARE_bool(enable_spill);
 using namespace facebook::velox;
 
 int main(int argc, char** argv) {
-  // cuDF hash join does not spill, so spilling runs repeat the non-spilling
-  // GPU runs. Disable them unless requested on the command line.
+  // cuDF hash join does not spill, so disable spilling unless requested on the
+  // command line (--help still shows default: true, currently: false).
   FLAGS_enable_spill = false;
   folly::Init init(&argc, &argv);
   exec::test::setupMemory(FLAGS_allocator_capacity, FLAGS_arbitrator_capacity);
