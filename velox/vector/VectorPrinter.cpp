@@ -42,7 +42,15 @@ std::string printFixedWidth(
 
 class VectorPrinterBase {
  public:
-  explicit VectorPrinterBase(const BaseVector& vector) : decoded_{vector} {}
+  explicit VectorPrinterBase(
+      const BaseVector& vector,
+      const SelectivityVector* rows = nullptr) {
+    if (rows != nullptr) {
+      decoded_.decode(vector, *rows);
+    } else {
+      decoded_.decode(vector);
+    }
+  }
 
   virtual ~VectorPrinterBase() = default;
 
@@ -80,12 +88,15 @@ class VectorPrinterBase {
 };
 
 std::unique_ptr<VectorPrinterBase> createVectorPrinter(
-    const BaseVector& vector);
+    const BaseVector& vector,
+    const SelectivityVector* rows = nullptr);
 
 class PrimitiveVectorPrinter : public VectorPrinterBase {
  public:
-  explicit PrimitiveVectorPrinter(const BaseVector& vector)
-      : VectorPrinterBase(vector) {}
+  explicit PrimitiveVectorPrinter(
+      const BaseVector& vector,
+      const SelectivityVector* rows = nullptr)
+      : VectorPrinterBase(vector, rows) {}
 
  protected:
   std::string printNonNull(vector_size_t index, const std::string& indent)
@@ -113,8 +124,10 @@ class PrimitiveVectorPrinter : public VectorPrinterBase {
 
 class ArrayVectorPrinter : public VectorPrinterBase {
  public:
-  explicit ArrayVectorPrinter(const BaseVector& vector)
-      : VectorPrinterBase(vector) {
+  explicit ArrayVectorPrinter(
+      const BaseVector& vector,
+      const SelectivityVector* rows = nullptr)
+      : VectorPrinterBase(vector, rows) {
     auto* arrayVector = decoded_.base()->as<ArrayVector>();
     children_.emplace_back(createVectorPrinter(*arrayVector->elements()));
   }
@@ -161,8 +174,10 @@ class ArrayVectorPrinter : public VectorPrinterBase {
 
 class MapVectorPrinter : public VectorPrinterBase {
  public:
-  explicit MapVectorPrinter(const BaseVector& vector)
-      : VectorPrinterBase(vector) {
+  explicit MapVectorPrinter(
+      const BaseVector& vector,
+      const SelectivityVector* rows = nullptr)
+      : VectorPrinterBase(vector, rows) {
     auto* mapVector = decoded_.base()->as<MapVector>();
     children_.emplace_back(createVectorPrinter(*mapVector->mapKeys()));
     children_.emplace_back(createVectorPrinter(*mapVector->mapValues()));
@@ -222,11 +237,28 @@ class MapVectorPrinter : public VectorPrinterBase {
 
 class RowVectorPrinter : public VectorPrinterBase {
  public:
-  explicit RowVectorPrinter(const BaseVector& vector)
-      : VectorPrinterBase(vector) {
+  explicit RowVectorPrinter(
+      const BaseVector& vector,
+      const SelectivityVector* rows = nullptr)
+      : VectorPrinterBase(vector, rows) {
     auto* rowVector = decoded_.base()->as<RowVector>();
+    SelectivityVector childRows(rowVector->size(), false);
+    if (rows != nullptr) {
+      rows->applyToSelected([&](vector_size_t row) {
+        if (!decoded_.isNullAt(row)) {
+          childRows.setValid(decoded_.index(row), true);
+        }
+      });
+    } else {
+      for (vector_size_t row = 0; row < vector.size(); ++row) {
+        if (!decoded_.isNullAt(row)) {
+          childRows.setValid(decoded_.index(row), true);
+        }
+      }
+    }
+    childRows.updateBounds();
     for (const auto& child : rowVector->children()) {
-      children_.emplace_back(createVectorPrinter(*child));
+      children_.emplace_back(createVectorPrinter(*child, &childRows));
     }
   }
 
@@ -254,16 +286,17 @@ class RowVectorPrinter : public VectorPrinterBase {
 };
 
 std::unique_ptr<VectorPrinterBase> createVectorPrinter(
-    const BaseVector& vector) {
+    const BaseVector& vector,
+    const SelectivityVector* rows) {
   switch (vector.typeKind()) {
     case TypeKind::ARRAY:
-      return std::make_unique<ArrayVectorPrinter>(vector);
+      return std::make_unique<ArrayVectorPrinter>(vector, rows);
     case TypeKind::MAP:
-      return std::make_unique<MapVectorPrinter>(vector);
+      return std::make_unique<MapVectorPrinter>(vector, rows);
     case TypeKind::ROW:
-      return std::make_unique<RowVectorPrinter>(vector);
+      return std::make_unique<RowVectorPrinter>(vector, rows);
     default:
-      return std::make_unique<PrimitiveVectorPrinter>(vector);
+      return std::make_unique<PrimitiveVectorPrinter>(vector, rows);
   }
 }
 
@@ -379,7 +412,7 @@ printVector(const BaseVector& vector, vector_size_t from, vector_size_t size) {
 std::string printVector(
     const BaseVector& vector,
     const SelectivityVector& rows) {
-  auto printer = createVectorPrinter(vector);
+  auto printer = createVectorPrinter(vector, &rows);
 
   static const std::string kSeparator(120, '-');
 

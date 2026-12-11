@@ -147,6 +147,15 @@ VectorPtr DecodedVector::decodeAndGetBase(
   return sharedBase;
 }
 
+VectorPtr DecodedVector::decodeAndGetBase(
+    const VectorPtr& vector,
+    const SelectivityVector& rows,
+    bool loadLazy) {
+  auto sharedBase = decodeImpl(vector, &rows, loadLazy);
+  VELOX_CHECK(sharedBase.get() == baseVector_);
+  return sharedBase;
+}
+
 void DecodedVector::makeIndices(
     const BaseVector& vector,
     const SelectivityVector* rows,

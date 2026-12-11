@@ -423,9 +423,11 @@ VectorPtr newDictionary(
     const EncodedVectorCopyOptions& options,
     const folly::Range<const BaseVector::CopyRange*>& ranges,
     DecodedVector& decodedSource,
+    const SelectivityVector& sourceRows,
     const VectorPtr& sourceBase) {
   auto size = newTargetSize(ranges);
-  auto nulls = newNulls(size, options.pool, decodedSource.nulls(), ranges);
+  auto nulls =
+      newNulls(size, options.pool, decodedSource.nulls(&sourceRows), ranges);
   auto indices = allocateIndices(size, options.pool);
   VectorPtr alphabet;
   if (options.reuseSource) {
@@ -657,6 +659,7 @@ void copyIntoConstant(
     const folly::Range<const BaseVector::CopyRange*>& ranges,
     const VectorPtr& source,
     DecodedVector& decodedSource,
+    const SelectivityVector& sourceRows,
     const VectorPtr& sourceBase,
     DecodedVector& decodedTarget,
     VectorPtr& target,
@@ -693,7 +696,8 @@ void copyIntoConstant(
     alphabet->copy(decodedTarget.base(), 0, decodedTarget.index(0), 1);
     alphabet->copy(decodedSource.base(), 1, decodedSource.index(0), 1);
   } else {
-    nulls = newNulls(size, options.pool, decodedSource.nulls(), ranges);
+    nulls =
+        newNulls(size, options.pool, decodedSource.nulls(&sourceRows), ranges);
     auto baseRanges = toBaseRanges(decodedSource, ranges, 1, rawIndices);
     alphabet =
         BaseVector::createEmptyLike(decodedTarget.base(), 1, options.pool);
@@ -744,6 +748,7 @@ void copyIntoDictionary(
     const EncodedVectorCopyOptions& options,
     const folly::Range<const BaseVector::CopyRange*>& ranges,
     DecodedVector& decodedSource,
+    const SelectivityVector& sourceRows,
     const VectorPtr& sourceBase,
     DecodedVector& decodedTarget,
     VectorPtr&& targetBase,
@@ -758,7 +763,7 @@ void copyIntoDictionary(
   const bool skipsRows = maySkipRows(oldSize, ranges);
   BufferPtr nulls;
   auto* targetNulls = decodedTarget.nulls();
-  auto* sourceNulls = decodedSource.nulls();
+  auto* sourceNulls = decodedSource.nulls(&sourceRows);
   if (targetNulls || sourceNulls || skipsRows) {
     if (targetMutable && target->nulls()) {
       nulls = tryReuse<uint64_t>(target->nulls(), bits::nwords(size));
@@ -1182,6 +1187,7 @@ void copyIntoFlatMap(
     const VectorPtr& source,
     const folly::Range<const BaseVector::CopyRange*>& ranges,
     DecodedVector& decodedSource,
+    const SelectivityVector& sourceRows,
     const VectorPtr& sourceBase,
     VectorPtr& target,
     bool targetMutable) {
@@ -1206,7 +1212,7 @@ void copyIntoFlatMap(
     baseRange.sourceIndex = decodedSource.index(0);
     baseRange.count = 1;
   } else {
-    sourceNulls = decodedSource.nulls();
+    sourceNulls = decodedSource.nulls(&sourceRows);
     copyIndices(decodedSource.indices(), ranges, target->size(), rawIndices);
     baseRange.sourceIndex = 0;
     baseRange.count = sourceBase->size();
@@ -1230,6 +1236,7 @@ void copyIntoFlatMap(
 void copyIntoComplex(
     const EncodedVectorCopyOptions& options,
     DecodedVector& decodedSource,
+    const SelectivityVector& sourceRows,
     const VectorPtr& sourceBase,
     const folly::Range<const BaseVector::CopyRange*>& ranges,
     VectorPtr& target,
@@ -1277,7 +1284,7 @@ void copyIntoComplex(
     baseRange.sourceIndex = decodedSource.index(0);
     baseRange.count = 1;
   } else {
-    sourceNulls = decodedSource.nulls();
+    sourceNulls = decodedSource.nulls(&sourceRows);
     copyIndices(decodedSource.indices(), ranges, target->size(), rawIndices);
     baseRange.sourceIndex = 0;
     baseRange.count = sourceBase->size();
@@ -1325,6 +1332,7 @@ void copyIntoExisting(
     const VectorPtr& source,
     const folly::Range<const BaseVector::CopyRange*>& ranges,
     DecodedVector& decodedSource,
+    const SelectivityVector& sourceRows,
     const VectorPtr& sourceBase,
     VectorPtr& target,
     bool targetMutable) {
@@ -1336,6 +1344,7 @@ void copyIntoExisting(
         ranges,
         source,
         decodedSource,
+        sourceRows,
         sourceBase,
         decodedTarget,
         target,
@@ -1352,6 +1361,7 @@ void copyIntoExisting(
           options,
           ranges,
           decodedSource,
+          sourceRows,
           sourceBase,
           decodedTarget,
           std::move(targetBase),
@@ -1374,7 +1384,13 @@ void copyIntoExisting(
     case VectorEncoding::Simple::ROW:
     case VectorEncoding::Simple::ARRAY:
       copyIntoComplex(
-          options, decodedSource, sourceBase, ranges, target, targetMutable);
+          options,
+          decodedSource,
+          sourceRows,
+          sourceBase,
+          ranges,
+          target,
+          targetMutable);
       break;
     case VectorEncoding::Simple::FLAT_MAP:
       if (sourceBase->encoding() == VectorEncoding::Simple::MAP) {
@@ -1386,6 +1402,7 @@ void copyIntoExisting(
           source,
           ranges,
           decodedSource,
+          sourceRows,
           sourceBase,
           target,
           targetMutable);
@@ -1416,14 +1433,23 @@ void copyImpl(
     }
     return;
   }
+  SelectivityVector sourceRows(source->size(), false);
+  for (const auto& range : ranges) {
+    if (range.count > 0) {
+      sourceRows.setValidRange(
+          range.sourceIndex, range.sourceIndex + range.count, true);
+    }
+  }
+  sourceRows.updateBounds();
   DecodedVector decodedSource;
-  auto sourceBase = decodedSource.decodeAndGetBase(source);
+  auto sourceBase = decodedSource.decodeAndGetBase(source, sourceRows);
   if (target) {
     copyIntoExisting(
         options,
         source,
         ranges,
         decodedSource,
+        sourceRows,
         sourceBase,
         target,
         targetMutable);
@@ -1437,7 +1463,8 @@ void copyImpl(
     if (needFlatten(decodedSource)) {
       target = newFlat(options, source, ranges);
     } else {
-      target = newDictionary(options, ranges, decodedSource, sourceBase);
+      target =
+          newDictionary(options, ranges, decodedSource, sourceRows, sourceBase);
     }
     return;
   }

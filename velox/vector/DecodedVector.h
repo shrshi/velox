@@ -124,6 +124,11 @@ class DecodedVector {
   /// vector via the return value.
   VectorPtr decodeAndGetBase(const VectorPtr& vector, bool loadLazy = true);
 
+  VectorPtr decodeAndGetBase(
+      const VectorPtr& vector,
+      const SelectivityVector& rows,
+      bool loadLazy = true);
+
   /// Returns the values buffer for the base vector. Assumes the vector is of
   /// scalar type and has been already decoded. Use indices() to access
   /// individual values, i.e. data()[indices[i]] returns the value at the
