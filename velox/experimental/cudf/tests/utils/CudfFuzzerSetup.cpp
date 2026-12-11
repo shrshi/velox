@@ -16,7 +16,7 @@
 
 #include "velox/experimental/cudf/CudfConfig.h"
 #include "velox/experimental/cudf/exec/ToCudf.h"
-#include "velox/experimental/cudf/tests/utils/CudfFuzzerUtil.h"
+#include "velox/experimental/cudf/tests/utils/CudfFuzzerSetup.h"
 
 #include "velox/exec/Task.h"
 
@@ -24,14 +24,12 @@
 #include <glog/logging.h>
 
 #include <map>
-#include <set>
 
 namespace facebook::velox::cudf_velox::test {
-namespace {
 
 // Counts, for each operator type, the tasks that finished successfully with
 // that operator. Tasks may finish on any thread.
-class OperatorCounter : public exec::TaskListener {
+class CudfFuzzerSetup::OperatorCounter : public exec::TaskListener {
  public:
   void onTaskCompletion(
       const std::string& /*taskUuid*/,
@@ -42,14 +40,9 @@ class OperatorCounter : public exec::TaskListener {
     if (state != exec::TaskState::kFinished) {
       return;
     }
-    std::set<std::string> operatorTypes;
-    for (const auto& pipeline : stats.pipelineStats) {
-      for (const auto& op : pipeline.operatorStats) {
-        operatorTypes.insert(op.operatorType);
-      }
-    }
+    const auto statsByType = stats.operatorStats();
     numTasksByOperator_.withWLock([&](auto& numTasksByOperator) {
-      for (const auto& operatorType : operatorTypes) {
+      for (const auto& [operatorType, _] : statsByType) {
         ++numTasksByOperator[operatorType];
       }
     });
@@ -68,21 +61,19 @@ class OperatorCounter : public exec::TaskListener {
   folly::Synchronized<std::map<std::string, size_t>> numTasksByOperator_;
 };
 
-std::shared_ptr<OperatorCounter> operatorCounter;
-
-} // namespace
-
-void registerCudfAndCountOperators() {
+CudfFuzzerSetup::CudfFuzzerSetup() {
   CudfConfig::getInstance().allowCpuFallback = true;
   registerCudf();
-  operatorCounter = std::make_shared<OperatorCounter>();
-  VELOX_CHECK(exec::registerTaskListener(operatorCounter));
+  operatorCounter_ = std::make_shared<OperatorCounter>();
+  VELOX_CHECK(exec::registerTaskListener(operatorCounter_));
 }
 
-void logOperatorCountsAndUnregisterCudf() {
-  VELOX_CHECK(exec::unregisterTaskListener(operatorCounter));
-  operatorCounter->logCounts();
-  operatorCounter.reset();
+CudfFuzzerSetup::~CudfFuzzerSetup() {
+  if (!exec::unregisterTaskListener(operatorCounter_)) {
+    LOG(ERROR) << "Failed to unregister cuDF fuzzer operator counter.";
+  }
+  operatorCounter_->logCounts();
+  operatorCounter_.reset();
   unregisterCudf();
 }
 
