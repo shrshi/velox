@@ -1109,6 +1109,7 @@ TEST_P(EncodedVectorCopyTest, fuzzer) {
       VectorPtr target;
       range.targetIndex = 0;
       copy(source, folly::Range(&range, 1), target);
+      target->validate();
       test::assertEqualVectors(
           source->slice(range.sourceIndex, range.count), target);
     }
@@ -1121,11 +1122,13 @@ TEST_P(EncodedVectorCopyTest, fuzzer) {
         expected->resize(range.targetIndex + range.count);
       }
       expected->copyRanges(source.get(), folly::Range(&range, 1));
+      expected->validate();
     };
     {
       SCOPED_TRACE("Immutable target");
       auto actual = target;
       copy(source, folly::Range(&range, 1), actual);
+      actual->validate();
       auto expected = BaseVector::copy(*target);
       makeExpected(expected);
       test::assertEqualVectors(expected, actual);
@@ -1134,6 +1137,7 @@ TEST_P(EncodedVectorCopyTest, fuzzer) {
       SCOPED_TRACE("Mutable target");
       auto expected = BaseVector::copy(*target);
       copy(source, folly::Range(&range, 1), target);
+      target->validate();
       makeExpected(expected);
       test::assertEqualVectors(expected, target);
     }
@@ -1437,6 +1441,84 @@ TEST_P(EncodedVectorCopyTest, rowWithUnprojectedChild) {
     VELOX_ASSERT_THROW(
         encodedVectorCopy(options, source, folly::Range(&range, 1), target),
         "Source and target must project the same row children");
+  }
+
+  {
+    SCOPED_TRACE("Nested unprojected child with parent nulls");
+    const auto outerType = ROW({{"nested", rowType}});
+    auto outerNulls = allocateNulls(2, pool());
+    bits::setNull(outerNulls->asMutable<uint64_t>(), 0);
+    auto nestedSource = std::make_shared<RowVector>(
+        pool(),
+        outerType,
+        outerNulls,
+        2,
+        std::vector<VectorPtr>{makeRow({10, 20})});
+    BaseVector::CopyRange range = {0, 0, 2};
+    VectorPtr newTarget;
+    encodedVectorCopy(
+        options, nestedSource, folly::Range(&range, 1), newTarget);
+    newTarget->validate();
+    EXPECT_TRUE(newTarget->isNullAt(0));
+    EXPECT_EQ(
+        newTarget->asChecked<RowVector>()
+            ->childAt(0)
+            ->asChecked<RowVector>()
+            ->childAt(1),
+        nullptr);
+
+    // Dictionary source into immutable RowVector target with unprojected child
+    // under parent nulls.
+    auto dictInner = BaseVector::wrapInDictionary(
+        nullptr, makeIndices({1, 0}), 2, makeRow({30, 40}));
+    auto dictOuter = std::make_shared<RowVector>(
+        pool(), outerType, nullptr, 2, std::vector<VectorPtr>{dictInner});
+    BaseVector::CopyRange appendRange = {0, 2, 2};
+    const VectorPtr immTarget = newTarget;
+    auto actual = immTarget;
+    encodedVectorCopy(
+        options, dictOuter, folly::Range(&appendRange, 1), actual);
+    actual->validate();
+  }
+
+  {
+    SCOPED_TRACE("Null complex ConstantVector child under parent nulls");
+    const auto complexRowType = ROW({{"arr", ARRAY(BIGINT())}});
+    auto rowNulls = allocateNulls(3, pool());
+    bits::setNull(rowNulls->asMutable<uint64_t>(), 0);
+    auto nullConstArr =
+        BaseVector::createNullConstant(ARRAY(BIGINT()), 3, pool());
+    auto dictNullConstArr = BaseVector::wrapInDictionary(
+        nullptr, makeIndices({2, 1, 0}), 3, nullConstArr);
+
+    for (const auto& child : {nullConstArr, dictNullConstArr}) {
+      auto rowWithNullConst = std::make_shared<RowVector>(
+          pool(), complexRowType, rowNulls, 3, std::vector<VectorPtr>{child});
+      BaseVector::CopyRange range = {0, 0, 3};
+      VectorPtr newTarget;
+      encodedVectorCopy(
+          options, rowWithNullConst, folly::Range(&range, 1), newTarget);
+      newTarget->validate();
+      test::assertEqualVectors(rowWithNullConst, newTarget);
+
+      VectorPtr existingTarget = std::make_shared<RowVector>(
+          pool(),
+          complexRowType,
+          nullptr,
+          2,
+          std::vector<VectorPtr>{makeArrayVector<int64_t>({{1, 2}, {3}})});
+      BaseVector::CopyRange appendRange = {0, 2, 3};
+      encodedVectorCopy(
+          options,
+          rowWithNullConst,
+          folly::Range(&appendRange, 1),
+          existingTarget);
+      existingTarget->validate();
+      EXPECT_EQ(existingTarget->size(), 5);
+      EXPECT_TRUE(existingTarget->isNullAt(2));
+      EXPECT_TRUE(
+          existingTarget->asChecked<RowVector>()->childAt(0)->isNullAt(3));
+    }
   }
 }
 

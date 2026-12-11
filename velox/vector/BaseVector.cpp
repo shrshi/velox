@@ -485,6 +485,9 @@ VectorPtr BaseVector::createEmptyLikeInternal(
   VELOX_CHECK_NOT_NULL(source);
   auto* wrapped = source->wrappedVector();
   const auto& type = source->type();
+  if (wrapped->encoding() == VectorEncoding::Simple::CONSTANT) {
+    return BaseVector::create(type, size, pool);
+  }
 
   switch (type->kind()) {
     case TypeKind::ROW: {
@@ -493,8 +496,9 @@ VectorPtr BaseVector::createEmptyLikeInternal(
       std::vector<VectorPtr> children;
       children.reserve(rowType.size());
       for (size_t i = 0; i < rowType.size(); ++i) {
+        const auto& child = sourceRow->childAt(i);
         children.push_back(
-            createEmptyLikeInternal(sourceRow->childAt(i).get(), size, pool));
+            child ? createEmptyLikeInternal(child.get(), size, pool) : nullptr);
       }
       return std::make_shared<RowVector>(
           pool, type, nullptr, size, std::move(children));

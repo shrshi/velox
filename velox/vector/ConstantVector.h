@@ -377,7 +377,9 @@ class ConstantVector final : public SimpleVector<T> {
       if (!isNull_) {
         VELOX_CHECK_LT(index_, valueVector_->size());
       }
-      valueVector_->validate(options);
+      auto baseOptions = options;
+      baseOptions.parentNulls = nullptr;
+      valueVector_->validate(baseOptions);
     }
   }
 

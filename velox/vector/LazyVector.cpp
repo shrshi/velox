@@ -251,7 +251,18 @@ void LazyVector::validate(const VectorValidateOptions& options) const {
   if (isLoaded() || options.loadLazy) {
     auto loadedVector = this->loadedVector();
     VELOX_CHECK_NOT_NULL(loadedVector);
-    loadedVector->validate(options);
+    if (options.parentNulls != nullptr && loadedVector->size() > size()) {
+      std::vector<uint64_t> paddedNulls(
+          bits::nwords(loadedVector->size()), bits::kNotNull64);
+      bits::copyBits(options.parentNulls, 0, paddedNulls.data(), 0, size());
+      bits::fillBits(
+          paddedNulls.data(), size(), loadedVector->size(), bits::kNull);
+      auto loadedOptions = options;
+      loadedOptions.parentNulls = paddedNulls.data();
+      loadedVector->validate(loadedOptions);
+    } else {
+      loadedVector->validate(options);
+    }
   }
 }
 

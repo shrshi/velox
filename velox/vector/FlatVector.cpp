@@ -421,7 +421,8 @@ void FlatVector<StringView>::validate(
   auto rawValues = values_->as<StringView>();
 
   for (auto i = 0; i < BaseVector::length_; ++i) {
-    if (isNullAt(i)) {
+    if (isNullAt(i) ||
+        (options.parentNulls && bits::isBitNull(options.parentNulls, i))) {
       continue;
     }
     auto stringView = rawValues[i];

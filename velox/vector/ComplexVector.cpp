@@ -697,36 +697,42 @@ void ArrayVectorBase::copyRangesImpl(
 
 void RowVector::validate(const VectorValidateOptions& options) const {
   BaseVector::validate(options);
-  vector_size_t lastNonNullIndex{size()};
-
-  if (nulls_) {
-    lastNonNullIndex = bits::findLastBit(nulls_->as<uint64_t>(), 0, size());
-  }
-
-  BufferPtr combinedNulls;
+  std::vector<uint64_t> combinedNulls;
   auto childOptions = options;
   if (rawNulls_ && options.parentNulls) {
-    combinedNulls = allocateNulls(size(), pool_, bits::kNotNull);
+    combinedNulls.assign(bits::nwords(size()), bits::kNotNull64);
     bits::andBits(
-        combinedNulls->asMutable<uint64_t>(),
-        options.parentNulls,
-        rawNulls_,
-        0,
-        size());
-    childOptions.parentNulls = combinedNulls->as<uint64_t>();
+        combinedNulls.data(), options.parentNulls, rawNulls_, 0, size());
+    childOptions.parentNulls = combinedNulls.data();
   } else if (rawNulls_) {
     childOptions.parentNulls = rawNulls_;
   }
 
+  vector_size_t lastNonNullIndex{size()};
+  if (childOptions.parentNulls) {
+    lastNonNullIndex = bits::findLastBit(childOptions.parentNulls, 0, size());
+  }
+
+  std::vector<uint64_t> paddedNulls;
   for (auto& child : children_) {
     // TODO: Currently we arent checking for null children on ROWs
     // since there are cases in SelectiveStructReader/DWIO/Koski where
     // ROW Vectors with null children are created.
     if (child != nullptr) {
-      child->validate(childOptions);
+      auto currentChildOptions = childOptions;
+      if (child->size() > size()) {
+        paddedNulls.assign(bits::nwords(child->size()), bits::kNotNull64);
+        if (childOptions.parentNulls) {
+          bits::copyBits(
+              childOptions.parentNulls, 0, paddedNulls.data(), 0, size());
+        }
+        bits::fillBits(paddedNulls.data(), size(), child->size(), bits::kNull);
+        currentChildOptions.parentNulls = paddedNulls.data();
+      }
+      child->validate(currentChildOptions);
       if (child->size() < size()) {
         VELOX_CHECK_NOT_NULL(
-            nulls_,
+            childOptions.parentNulls,
             "Child vector has size {} less than parent and parent has no nulls {}.",
             child->size(),
             size());

@@ -906,6 +906,9 @@ void VectorFuzzer::fuzzDataBehindRowNulls(
       continue;
     }
     const auto limit = std::min(size, child->size());
+    if (limit == 0) {
+      continue;
+    }
     if (child->encoding() == VectorEncoding::Simple::DICTIONARY &&
         child->wrapInfo()->isMutable()) {
       const auto baseSize = child->valueVector()->size();
