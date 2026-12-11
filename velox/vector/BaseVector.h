@@ -1022,6 +1022,20 @@ class BaseVector {
   }
 
  protected:
+  /// Returns the source rows referenced by 'rows' through 'toSourceRow',
+  /// populating 'sourceRows' when 'toSourceRow' is non-null.
+  static const SelectivityVector& selectSourceRows(
+      vector_size_t sourceSize,
+      const SelectivityVector& rows,
+      const vector_size_t* toSourceRow,
+      SelectivityVector& sourceRows);
+
+  /// Populates 'sourceRows' with the source rows referenced by 'ranges'.
+  static void selectSourceRows(
+      vector_size_t sourceSize,
+      const folly::Range<const CopyRange*>& ranges,
+      SelectivityVector& sourceRows);
+
   // Returns a brief summary of the vector. The default implementation includes
   // encoding, type, number of rows and number of nulls.
   //

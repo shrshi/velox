@@ -3501,6 +3501,175 @@ TEST_F(VectorTest, rowCopyRangesWithGap) {
   test::assertEqualVectors(expected, target);
 }
 
+TEST_F(VectorTest, flatCopyDecodesOnlySelectedSourceRows) {
+  // Verifies FlatVector::copy (with and without toSourceRow) does not read
+  // unselected dictionary indices.
+  auto outerIndices = makeIndices({0, 1, 2});
+  auto dictInt = wrapInDictionary(
+      outerIndices,
+      wrapInDictionary(
+          makeIndices({2, 1, 0}), makeFlatVector<int64_t>({10, 20, 30})));
+  outerIndices->asMutable<vector_size_t>()[1] = 100'000'000;
+
+  SelectivityVector rows(3, true);
+  rows.setValid(1, false);
+  rows.updateBounds();
+
+  auto flatInt = BaseVector::create<FlatVector<int64_t>>(BIGINT(), 3, pool());
+  flatInt->copy(dictInt.get(), rows, nullptr);
+  EXPECT_EQ(30, flatInt->valueAt(0));
+  EXPECT_EQ(10, flatInt->valueAt(2));
+
+  auto toSource = makeIndices({2, 0});
+  SelectivityVector twoRows(2);
+  auto flatIntMapped =
+      BaseVector::create<FlatVector<int64_t>>(BIGINT(), 2, pool());
+  flatIntMapped->copy(dictInt.get(), twoRows, toSource->as<vector_size_t>());
+  EXPECT_EQ(10, flatIntMapped->valueAt(0));
+  EXPECT_EQ(30, flatIntMapped->valueAt(1));
+
+  // Nullable base vector wrapped in a dictionary with an out-of-bounds
+  // unselected index exercises decoded.nulls(&rows).
+  auto nullableIndices = makeIndices({0, 1, 2});
+  auto dictNullable = wrapInDictionary(
+      nullableIndices, makeNullableFlatVector<int64_t>({std::nullopt, 20, 30}));
+  nullableIndices->asMutable<vector_size_t>()[1] = 100'000'000;
+  auto flatNullable =
+      BaseVector::create<FlatVector<int64_t>>(BIGINT(), 3, pool());
+  flatNullable->copy(dictNullable.get(), rows, nullptr);
+  EXPECT_TRUE(flatNullable->isNullAt(0));
+  EXPECT_FALSE(flatNullable->isNullAt(2));
+  EXPECT_EQ(30, flatNullable->valueAt(2));
+}
+
+TEST_F(VectorTest, flatStringCopyCrossPoolDecodesOnlySelectedSourceRows) {
+  // Verifies cross-pool FlatVector<StringView>::copy ignores unselected
+  // dictionary indices with and without toSourceRow.
+  auto outerIndices = makeIndices({0, 1, 2});
+  auto dictStr = wrapInDictionary(
+      outerIndices,
+      wrapInDictionary(
+          makeIndices({2, 1, 0}),
+          makeFlatVector<std::string>(
+              {"a", "b", "a string that is longer than inline"})));
+  outerIndices->asMutable<vector_size_t>()[1] = 100'000'000;
+
+  SelectivityVector rows(3, true);
+  rows.setValid(1, false);
+  rows.updateBounds();
+
+  auto otherPool = rootPool_->addLeafChild("otherPool");
+  auto flatStr =
+      BaseVector::create<FlatVector<StringView>>(VARCHAR(), 3, otherPool.get());
+  flatStr->copy(dictStr.get(), rows, nullptr);
+  EXPECT_EQ("a string that is longer than inline", flatStr->valueAt(0).str());
+  EXPECT_EQ("a", flatStr->valueAt(2).str());
+
+  auto toSource = makeIndices({2, 0});
+  SelectivityVector twoRows(2);
+  auto flatStrMapped =
+      BaseVector::create<FlatVector<StringView>>(VARCHAR(), 2, otherPool.get());
+  flatStrMapped->copy(dictStr.get(), twoRows, toSource->as<vector_size_t>());
+  EXPECT_EQ("a", flatStrMapped->valueAt(0).str());
+  EXPECT_EQ(
+      "a string that is longer than inline", flatStrMapped->valueAt(1).str());
+}
+
+TEST_F(VectorTest, rowCopyDecodesOnlySelectedSourceRows) {
+  // Verifies RowVector::copy ignores unselected/null-struct dictionary indices
+  // and handles null ROW constants.
+  auto childOuterIndices = makeIndices({0, 1, 2});
+  auto child = wrapInDictionary(
+      childOuterIndices,
+      wrapInDictionary(
+          makeIndices({2, 1, 0}), makeFlatVector<int64_t>({10, 20, 30})));
+  auto row = makeRowVector({child}, [](vector_size_t r) { return r == 1; });
+  auto rowOuterIndices = makeIndices({0, 1, 2});
+  auto dictRow = wrapInDictionary(
+      rowOuterIndices, wrapInDictionary(makeIndices({0, 1, 2}), row));
+  rowOuterIndices->asMutable<vector_size_t>()[1] = 100'000'000;
+  childOuterIndices->asMutable<vector_size_t>()[1] = 100'000'000;
+
+  SelectivityVector rows(3, true);
+  rows.setValid(1, false);
+  rows.updateBounds();
+
+  auto copiedRow = BaseVector::create<RowVector>(row->type(), 3, pool());
+  copiedRow->copy(dictRow.get(), rows, nullptr);
+  EXPECT_FALSE(copiedRow->isNullAt(0));
+  EXPECT_FALSE(copiedRow->isNullAt(2));
+  auto* copiedChild = copiedRow->childAt(0)->as<FlatVector<int64_t>>();
+  EXPECT_EQ(30, copiedChild->valueAt(0));
+  EXPECT_EQ(10, copiedChild->valueAt(2));
+
+  auto toSource = makeIndices({2, 0});
+  SelectivityVector twoRows(2);
+  auto copiedMapped = BaseVector::create<RowVector>(row->type(), 2, pool());
+  copiedMapped->copy(dictRow.get(), twoRows, toSource->as<vector_size_t>());
+  EXPECT_EQ(
+      10, copiedMapped->childAt(0)->as<FlatVector<int64_t>>()->valueAt(0));
+  EXPECT_EQ(
+      30, copiedMapped->childAt(0)->as<FlatVector<int64_t>>()->valueAt(1));
+
+  // Direct ROW copy with all rows selected: row 1 is null in 'row', so
+  // childOuterIndices[1] must not be read.
+  auto copiedDirect = BaseVector::create<RowVector>(row->type(), 3, pool());
+  copiedDirect->copy(row.get(), SelectivityVector(3), nullptr);
+  EXPECT_FALSE(copiedDirect->isNullAt(0));
+  EXPECT_TRUE(copiedDirect->isNullAt(1));
+  EXPECT_FALSE(copiedDirect->isNullAt(2));
+  EXPECT_EQ(
+      30, copiedDirect->childAt(0)->as<FlatVector<int64_t>>()->valueAt(0));
+  EXPECT_EQ(
+      10, copiedDirect->childAt(0)->as<FlatVector<int64_t>>()->valueAt(2));
+
+  // Null constant of ROW type.
+  auto nullConstRow = BaseVector::createNullConstant(row->type(), 3, pool());
+  auto copiedNullRow = BaseVector::create<RowVector>(row->type(), 3, pool());
+  copiedNullRow->copy(nullConstRow.get(), SelectivityVector(3), nullptr);
+  for (vector_size_t i = 0; i < 3; ++i) {
+    EXPECT_TRUE(copiedNullRow->isNullAt(i));
+  }
+}
+
+TEST_F(VectorTest, rowCopyRangesDecodesOnlySelectedSourceRows) {
+  // Verifies RowVector::copyRanges ignores unselected/null-struct dictionary
+  // indices.
+  auto childOuterIndices = makeIndices({0, 1, 2});
+  auto child = wrapInDictionary(
+      childOuterIndices,
+      wrapInDictionary(
+          makeIndices({2, 1, 0}), makeFlatVector<int64_t>({10, 20, 30})));
+  auto row = makeRowVector({child}, [](vector_size_t r) { return r == 1; });
+  auto rowOuterIndices = makeIndices({0, 1, 2});
+  auto dictRow = wrapInDictionary(
+      rowOuterIndices, wrapInDictionary(makeIndices({0, 1, 2}), row));
+  rowOuterIndices->asMutable<vector_size_t>()[1] = 100'000'000;
+  childOuterIndices->asMutable<vector_size_t>()[1] = 100'000'000;
+
+  auto copiedRow = BaseVector::create<RowVector>(row->type(), 3, pool());
+  std::vector<BaseVector::CopyRange> ranges{{0, 0, 1}, {2, 2, 1}};
+  copiedRow->copyRanges(dictRow.get(), ranges);
+  EXPECT_FALSE(copiedRow->isNullAt(0));
+  EXPECT_FALSE(copiedRow->isNullAt(2));
+  auto* copiedChild = copiedRow->childAt(0)->as<FlatVector<int64_t>>();
+  EXPECT_EQ(30, copiedChild->valueAt(0));
+  EXPECT_EQ(10, copiedChild->valueAt(2));
+
+  // Direct ROW copyRanges with all rows selected: row 1 is null in 'row', so
+  // childOuterIndices[1] must not be read.
+  auto copiedDirect = BaseVector::create<RowVector>(row->type(), 3, pool());
+  std::vector<BaseVector::CopyRange> allRanges{{0, 0, 3}};
+  copiedDirect->copyRanges(row.get(), allRanges);
+  EXPECT_FALSE(copiedDirect->isNullAt(0));
+  EXPECT_TRUE(copiedDirect->isNullAt(1));
+  EXPECT_FALSE(copiedDirect->isNullAt(2));
+  EXPECT_EQ(
+      30, copiedDirect->childAt(0)->as<FlatVector<int64_t>>()->valueAt(0));
+  EXPECT_EQ(
+      10, copiedDirect->childAt(0)->as<FlatVector<int64_t>>()->valueAt(2));
+}
+
 TEST_F(VectorTest, containsNullAtIntegers) {
   VectorPtr data = makeFlatVector<int32_t>({1, 2, 3});
   for (auto i = 0; i < data->size(); ++i) {
