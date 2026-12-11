@@ -230,7 +230,7 @@ TEST_F(LocalPartitionTest, hashAfterRemoteHashUsesAllLocalDrivers) {
                           core::QueryConfig::kMaxLocalExchangePartitionCount,
                           std::to_string(localCount))
                       .config(
-                          cudf_velox::CudfFromVelox::kGpuBatchSizeRows,
+                          cudf_velox::CudfConfig::kCudfGpuBatchSizeRows,
                           std::to_string(kRows))
                       .assertResults("SELECT c0, count(1) FROM tmp GROUP BY 1");
 
@@ -528,7 +528,7 @@ TEST_F(LocalPartitionTest, roundRobinAllCombinations) {
     // Use cursor to examine actual distribution
     CursorParameters params;
     params.queryConfigs.insert(
-        {cudf_velox::CudfFromVelox::kGpuBatchSizeRows, "1"});
+        {cudf_velox::CudfConfig::kCudfGpuBatchSizeRows, "1"});
     params.queryConfigs.insert(
         {core::QueryConfig::kMaxLocalExchangePartitionCount,
          std::to_string(num_partitions)});
@@ -579,7 +579,7 @@ TEST_F(LocalPartitionTest, roundRobinDistributionVerification) {
   // Use cursor to examine actual distribution
   CursorParameters params;
   params.queryConfigs.insert(
-      {cudf_velox::CudfFromVelox::kGpuBatchSizeRows, "1"});
+      {cudf_velox::CudfConfig::kCudfGpuBatchSizeRows, "1"});
   params.queryConfigs.insert(
       {core::QueryConfig::kMaxLocalExchangePartitionCount, "3"});
 

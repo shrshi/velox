@@ -48,9 +48,10 @@ class AssignUniqueIdTest : public HiveConnectorTestBase {
       const std::shared_ptr<const core::PlanNode>& plan,
       const std::vector<RowVectorPtr>& input) {
     TaskPtr task;
-    auto result = AssertQueryBuilder(plan)
-                      .config(cudf_velox::CudfFromVelox::kGpuBatchSizeRows, "1")
-                      .copyResults(pool(), task);
+    auto result =
+        AssertQueryBuilder(plan)
+            .config(cudf_velox::CudfConfig::kCudfGpuBatchSizeRows, "1")
+            .copyResults(pool(), task);
     verifyUniqueId(input, result);
 
     // Verify number of memory allocations. As no memory is allocated for the
@@ -137,10 +138,11 @@ TEST_F(AssignUniqueIdTest, multiThread) {
                     .planNode();
 
     exec::TaskPtr task;
-    auto result = AssertQueryBuilder(plan)
-                      .config(cudf_velox::CudfFromVelox::kGpuBatchSizeRows, "1")
-                      .maxDrivers(8)
-                      .copyResults(pool(), task);
+    auto result =
+        AssertQueryBuilder(plan)
+            .config(cudf_velox::CudfConfig::kCudfGpuBatchSizeRows, "1")
+            .maxDrivers(8)
+            .copyResults(pool(), task);
     ASSERT_EQ(batchSize * 8, result->size());
 
     std::set<int64_t> ids;

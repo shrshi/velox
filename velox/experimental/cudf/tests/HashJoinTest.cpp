@@ -597,7 +597,7 @@ DEBUG_ONLY_TEST_F(HashJoinTest, releasesBatchedBuildInputsIncrementally) {
       .buildVectors(10, 3)
       .referenceQuery(
           "SELECT t_k0, t_data, u_k0, u_data FROM t, u WHERE t_k0 = u_k0")
-      .config(cudf_velox::CudfFromVelox::kGpuBatchSizeRows, "10")
+      .config(cudf_velox::CudfConfig::kCudfGpuBatchSizeRows, "10")
       .run();
 
   EXPECT_EQ(retainedInputBatches, std::vector<size_t>({2, 1, 0}));
@@ -2128,7 +2128,7 @@ TEST_P(MultiThreadedHashJoinTest, leftJoinBatchedBuild) {
       .joinOutputLayout({"row_number", "c0", "c1", "u_c0"})
       .referenceQuery(
           "SELECT t.row_number, t.c0, t.c1, u.c0 FROM t LEFT JOIN u ON t.c0 = u.c0")
-      .config(cudf_velox::CudfFromVelox::kGpuBatchSizeRows, "10")
+      .config(cudf_velox::CudfConfig::kCudfGpuBatchSizeRows, "10")
       .run();
 }
 
@@ -2181,7 +2181,7 @@ TEST_P(MultiThreadedHashJoinTest, leftJoinBatchedBuildMatchesAcrossBatches) {
       .joinOutputLayout({"c0", "c1", "u_c0", "u_c1"})
       .referenceQuery(
           "SELECT t.c0, t.c1, u.c0, u.c1 FROM t LEFT JOIN u ON t.c0 = u.c0")
-      .config(cudf_velox::CudfFromVelox::kGpuBatchSizeRows, "10")
+      .config(cudf_velox::CudfConfig::kCudfGpuBatchSizeRows, "10")
       .run();
 }
 
@@ -2228,7 +2228,7 @@ TEST_P(MultiThreadedHashJoinTest, leftJoinBatchedBuildDuplicateMatches) {
       .joinOutputLayout({"c0", "c1", "u_c0", "u_c1"})
       .referenceQuery(
           "SELECT t.c0, t.c1, u.c0, u.c1 FROM t LEFT JOIN u ON t.c0 = u.c0")
-      .config(cudf_velox::CudfFromVelox::kGpuBatchSizeRows, "10")
+      .config(cudf_velox::CudfConfig::kCudfGpuBatchSizeRows, "10")
       .run();
 }
 
@@ -2281,7 +2281,7 @@ TEST_P(MultiThreadedHashJoinTest, leftJoinBatchedBuildWithFilter) {
       .referenceQuery(
           "SELECT t.c0, t.c1, u.c1 FROM t LEFT JOIN u ON t.c0 = u.c0 "
           "AND (t.c1 + u.c1) % 2 = 1")
-      .config(cudf_velox::CudfFromVelox::kGpuBatchSizeRows, "10")
+      .config(cudf_velox::CudfConfig::kCudfGpuBatchSizeRows, "10")
       .run();
 }
 
@@ -2337,7 +2337,7 @@ TEST_P(MultiThreadedHashJoinTest, leftJoinBatchedBuildWithNonAstFilter) {
       .referenceQuery(
           "SELECT t.t0, t.t1, u.u0, u.u1 FROM t LEFT JOIN u "
           "ON t.t0 = u.u0 AND lower(t.t1) = lower(u.u1)")
-      .config(cudf_velox::CudfFromVelox::kGpuBatchSizeRows, "10")
+      .config(cudf_velox::CudfConfig::kCudfGpuBatchSizeRows, "10")
       .run();
 }
 
@@ -2396,7 +2396,7 @@ TEST_P(MultiThreadedHashJoinTest, fullJoinBatchedBuild) {
       .referenceQuery(
           "SELECT t.c0, t.c1, u.c0, u.c1 FROM t FULL OUTER JOIN u "
           "ON t.c0 = u.c0")
-      .config(cudf_velox::CudfFromVelox::kGpuBatchSizeRows, "10")
+      .config(cudf_velox::CudfConfig::kCudfGpuBatchSizeRows, "10")
       .run();
 }
 
@@ -2445,7 +2445,7 @@ TEST_P(MultiThreadedHashJoinTest, fullJoinBatchedBuildWithFilter) {
       .referenceQuery(
           "SELECT t.c0, t.c1, u.c1 FROM t FULL OUTER JOIN u ON t.c0 = u.c0 "
           "AND (t.c1 + u.c1) % 2 = 1")
-      .config(cudf_velox::CudfFromVelox::kGpuBatchSizeRows, "10")
+      .config(cudf_velox::CudfConfig::kCudfGpuBatchSizeRows, "10")
       .run();
 }
 
@@ -2495,7 +2495,7 @@ TEST_P(MultiThreadedHashJoinTest, leftSemiFilterJoinBatchedBuild) {
       .joinOutputLayout({"c0", "c1"})
       .referenceQuery(
           "SELECT t.c0, t.c1 FROM t WHERE t.c0 IN (SELECT u.c0 FROM u)")
-      .config(cudf_velox::CudfFromVelox::kGpuBatchSizeRows, "10")
+      .config(cudf_velox::CudfConfig::kCudfGpuBatchSizeRows, "10")
       .run();
 }
 
@@ -2546,7 +2546,7 @@ TEST_P(MultiThreadedHashJoinTest, leftSemiFilterJoinBatchedBuildWithFilter) {
       .referenceQuery(
           "SELECT t.c0, t.c1 FROM t WHERE EXISTS "
           "(SELECT 1 FROM u WHERE t.c0 = u.c0 AND t.c1 + u.c1 > 5)")
-      .config(cudf_velox::CudfFromVelox::kGpuBatchSizeRows, "10")
+      .config(cudf_velox::CudfConfig::kCudfGpuBatchSizeRows, "10")
       .run();
 }
 

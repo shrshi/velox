@@ -857,7 +857,7 @@ TEST_F(CudfDecimalTest, directFinalizationDecimalSumAndAvg) {
     auto plan = builder.planNode();
     exec::test::AssertQueryBuilder(plan)
         .maxDrivers(1)
-        .config(CudfFromVelox::kGpuBatchSizeRows, "3")
+        .config(CudfConfig::kCudfGpuBatchSizeRows, "3")
         .config(core::QueryConfig::kMaxPartialAggregationMemory, 1)
         .assertResults(expected);
   }
@@ -910,7 +910,7 @@ TEST_F(CudfDecimalTest, streamingDecimalSumAndAvg) {
                     .planNode();
     auto task = exec::test::AssertQueryBuilder(plan)
                     .maxDrivers(1)
-                    .config(CudfFromVelox::kGpuBatchSizeRows, 1)
+                    .config(CudfConfig::kCudfGpuBatchSizeRows, 1)
                     .config(core::QueryConfig::kMaxPartialAggregationMemory, 1)
                     .assertResults(makeRowVector(expectedColumns));
     const auto stats = exec::toPlanStats(task->taskStats());
@@ -959,7 +959,7 @@ TEST_F(CudfDecimalTest, streamingDecimalAvgUnequalCounts) {
                   .planNode();
   auto task = exec::test::AssertQueryBuilder(plan)
                   .maxDrivers(1)
-                  .config(CudfFromVelox::kGpuBatchSizeRows, 6)
+                  .config(CudfConfig::kCudfGpuBatchSizeRows, 6)
                   .config(core::QueryConfig::kMaxPartialAggregationMemory, 1)
                   .assertResults(expected);
   const auto stats = exec::toPlanStats(task->taskStats());

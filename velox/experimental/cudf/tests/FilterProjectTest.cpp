@@ -4438,7 +4438,7 @@ TEST_F(CudfFilterProjectTest, constantProjectionsOverZeroColumns) {
        BaseVector::createNullConstant(INTERVAL_DAY_TIME(), numRows, pool())});
   // Each Values batch reaches the GPU on its own.
   AssertQueryBuilder(plan)
-      .config(cudf_velox::CudfFromVelox::kGpuBatchSizeRows, "1")
+      .config(cudf_velox::CudfConfig::kCudfGpuBatchSizeRows, "1")
       .assertResults(expected);
 }
 

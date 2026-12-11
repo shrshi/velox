@@ -286,7 +286,7 @@ TEST_F(TopNTest, numericTopNSynchronization) {
   // Force configuration to maximize chance of replicating a missing stream
   // sync.
   AssertQueryBuilder(plan, duckDbQueryRunner_)
-      .config(cudf_velox::CudfFromVelox::kGpuBatchSizeRows, batchSize)
+      .config(cudf_velox::CudfConfig::kCudfGpuBatchSizeRows, batchSize)
       .config(cudf_velox::CudfConfig::kCudfTopNBatchSize, 1)
       .assertResults(
           fmt::format(

@@ -44,6 +44,8 @@ struct CudfConfig {
   static constexpr const char* kCudfOutputMr{"cudf.output_mr"};
   static constexpr const char* kCudfAllowCpuFallback{"cudf.allow_cpu_fallback"};
   static constexpr const char* kCudfLogFallback{"cudf.log_fallback"};
+  static constexpr const char* kCudfGpuBatchSizeRows{
+      "velox.cudf.gpu_batch_size_rows"};
   static constexpr const char* kCudfBatchSizeMinThreshold{
       "cudf.batch_size_min_threshold"};
   static constexpr const char* kCudfBatchSizeMinBytes{
@@ -177,6 +179,10 @@ struct CudfConfig {
   /// Multiplier used to derive streaming_groupby's initial logical capacity
   /// from the first batch and to grow capacity when it is exhausted.
   double streamingGroupbyCapacityMultiplier{2.0};
+
+  /// Process-wide default for CudfFromVelox GPU batch size in rows.
+  /// Can be overridden per query via QueryConfig using kCudfGpuBatchSizeRows.
+  int32_t gpuBatchSizeRows{100'000};
 
   /// Minimum rows to accumulate before GPU-side concatenation (default 100k).
   /// Applies when batchSizeMinBytes is unset, and always to zero-column
