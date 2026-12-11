@@ -61,7 +61,7 @@ RowVectorPtr mergeRowVectors(
 cudf::size_type preferredGpuBatchSizeRows(
     const facebook::velox::core::QueryConfig& queryConfig) {
   const auto batchSize = queryConfig.get<int32_t>(
-      CudfFromVelox::kGpuBatchSizeRows,
+      CudfConfig::kCudfGpuBatchSizeRows,
       CudfConfig::getInstance().gpuBatchSizeRows);
   VELOX_CHECK_GT(batchSize, 0, "velox.cudf.gpu_batch_size_rows must be > 0");
   VELOX_CHECK_LE(

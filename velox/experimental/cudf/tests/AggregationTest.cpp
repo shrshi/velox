@@ -1194,7 +1194,7 @@ DEBUG_ONLY_TEST_F(
 
   AssertQueryBuilder(duckDbQueryRunner_)
       .maxDrivers(1)
-      .config(cudf_velox::CudfFromVelox::kGpuBatchSizeRows, "4")
+      .config(cudf_velox::CudfConfig::kCudfGpuBatchSizeRows, "4")
       .config(QueryConfig::kMaxPartialAggregationMemory, 1)
       .plan(
           PlanBuilder()
@@ -1236,7 +1236,7 @@ TEST_F(AggregationTest, directFinalizationMixedAggregates) {
     auto plan = builder.planNode();
     AssertQueryBuilder(plan, duckDbQueryRunner_)
         .maxDrivers(1)
-        .config(cudf_velox::CudfFromVelox::kGpuBatchSizeRows, "4")
+        .config(cudf_velox::CudfConfig::kCudfGpuBatchSizeRows, "4")
         .config(QueryConfig::kMaxPartialAggregationMemory, 1)
         .assertResults(
             "SELECT c0, sum(c1), min(c1), max(c1), count(c1), "
@@ -1333,7 +1333,7 @@ TEST_F(
   core::PlanNodeId finalAggId;
   auto task =
       AssertQueryBuilder(duckDbQueryRunner_)
-          .config(cudf_velox::CudfFromVelox::kGpuBatchSizeRows, kBatchRows)
+          .config(cudf_velox::CudfConfig::kCudfGpuBatchSizeRows, kBatchRows)
           .config(QueryConfig::kMaxPartialAggregationMemory, 1)
           .plan(
               PlanBuilder()
@@ -1363,7 +1363,7 @@ TEST_F(
   core::PlanNodeId finalAggId;
   auto task =
       AssertQueryBuilder(duckDbQueryRunner_)
-          .config(cudf_velox::CudfFromVelox::kGpuBatchSizeRows, kBatchRows)
+          .config(cudf_velox::CudfConfig::kCudfGpuBatchSizeRows, kBatchRows)
           .config(QueryConfig::kMaxPartialAggregationMemory, 1)
           .plan(
               PlanBuilder()
@@ -1395,7 +1395,7 @@ TEST_F(
   core::PlanNodeId finalAggId;
   auto task =
       AssertQueryBuilder(duckDbQueryRunner_)
-          .config(cudf_velox::CudfFromVelox::kGpuBatchSizeRows, kBatchRows)
+          .config(cudf_velox::CudfConfig::kCudfGpuBatchSizeRows, kBatchRows)
           .config(QueryConfig::kMaxPartialAggregationMemory, 1)
           .plan(
               PlanBuilder()
@@ -1427,7 +1427,7 @@ TEST_F(
   core::PlanNodeId finalAggId;
   auto task =
       AssertQueryBuilder(duckDbQueryRunner_)
-          .config(cudf_velox::CudfFromVelox::kGpuBatchSizeRows, kBatchRows)
+          .config(cudf_velox::CudfConfig::kCudfGpuBatchSizeRows, kBatchRows)
           .config(QueryConfig::kMaxPartialAggregationMemory, 1)
           .plan(
               PlanBuilder()
@@ -1527,7 +1527,7 @@ TEST_F(StreamingGroupbyAggregationTest, ignoreNullKeys) {
   core::PlanNodeId finalAggId;
   auto task =
       AssertQueryBuilder(duckDbQueryRunner_)
-          .config(cudf_velox::CudfFromVelox::kGpuBatchSizeRows, 2)
+          .config(cudf_velox::CudfConfig::kCudfGpuBatchSizeRows, 2)
           .config(QueryConfig::kMaxPartialAggregationMemory, 1)
           .plan(
               PlanBuilder()
@@ -1566,7 +1566,7 @@ TEST_F(StreamingGroupbyAggregationTest, partialFinalAveragePreservesNaN) {
 
   core::PlanNodeId finalAggId;
   auto task = AssertQueryBuilder(duckDbQueryRunner_)
-                  .config(cudf_velox::CudfFromVelox::kGpuBatchSizeRows, 2)
+                  .config(cudf_velox::CudfConfig::kCudfGpuBatchSizeRows, 2)
                   .config(QueryConfig::kMaxPartialAggregationMemory, 1)
                   .plan(
                       PlanBuilder()
@@ -1592,7 +1592,7 @@ TEST_F(
 
   core::PlanNodeId finalAggId;
   auto task = AssertQueryBuilder(duckDbQueryRunner_)
-                  .config(cudf_velox::CudfFromVelox::kGpuBatchSizeRows, 2)
+                  .config(cudf_velox::CudfConfig::kCudfGpuBatchSizeRows, 2)
                   .config(QueryConfig::kMaxPartialAggregationMemory, 1)
                   .plan(
                       PlanBuilder()
@@ -2279,7 +2279,7 @@ TEST_F(AggregationTest, arrayAggGrouped) {
         "SELECT k, array_agg(v ORDER BY position), "
         "array_agg(s ORDER BY position), count(v) FROM tmp GROUP BY k",
         steps,
-        {{cudf_velox::CudfFromVelox::kGpuBatchSizeRows, "1"}});
+        {{cudf_velox::CudfConfig::kCudfGpuBatchSizeRows, "1"}});
   }
 }
 
@@ -2318,7 +2318,7 @@ TEST_F(AggregationTest, arrayAggOfArrays) {
                            {"k"},
                            {"array_agg(a)"},
                            steps))
-        .config(cudf_velox::CudfFromVelox::kGpuBatchSizeRows, "1")
+        .config(cudf_velox::CudfConfig::kCudfGpuBatchSizeRows, "1")
         .assertResults(expected);
   }
 }
@@ -2348,7 +2348,7 @@ TEST_F(AggregationTest, arrayAggIgnoreNulls) {
   const std::unordered_map<std::string, std::string> configs{
       {PrestoQueryConfig::qualify(PrestoQueryConfig::kArrayAggIgnoreNulls),
        "true"},
-      {cudf_velox::CudfFromVelox::kGpuBatchSizeRows, "1"},
+      {cudf_velox::CudfConfig::kCudfGpuBatchSizeRows, "1"},
   };
   for (const auto steps : {
            AggSteps::kSingle,
@@ -2484,7 +2484,7 @@ TEST_F(AggregationTest, arrayAggElementTypes) {
     auto plan = makeAggregationPlan(
         PlanBuilder().values({first, second}), {"k"}, aggregates, steps);
     AssertQueryBuilder(plan)
-        .config(cudf_velox::CudfFromVelox::kGpuBatchSizeRows, "1")
+        .config(cudf_velox::CudfConfig::kCudfGpuBatchSizeRows, "1")
         .assertResults(cpuResults(plan));
   }
 }
@@ -2580,7 +2580,7 @@ TEST_F(AggregationTest, arrayAggPartialSkipsIncrementalAggregation) {
     core::PlanNodeId partialId;
     auto task = AssertQueryBuilder(duckDbQueryRunner_)
                     .maxDrivers(1)
-                    .config(cudf_velox::CudfFromVelox::kGpuBatchSizeRows, "1")
+                    .config(cudf_velox::CudfConfig::kCudfGpuBatchSizeRows, "1")
                     .plan(
                         PlanBuilder()
                             .values({first, second})
@@ -2662,7 +2662,7 @@ TEST_F(AggregationTest, arrayAggWithOtherAggregates) {
     auto plan = makeAggregationPlan(
         PlanBuilder().values({first, second}), {"k"}, aggregates, steps);
     AssertQueryBuilder(plan)
-        .config(cudf_velox::CudfFromVelox::kGpuBatchSizeRows, "1")
+        .config(cudf_velox::CudfConfig::kCudfGpuBatchSizeRows, "1")
         .assertResults(cpuResults(plan));
   }
 }
@@ -2704,7 +2704,7 @@ TEST_F(AggregationTest, arrayAggMask) {
     const std::unordered_map<std::string, std::string> configs{
         {PrestoQueryConfig::qualify(PrestoQueryConfig::kArrayAggIgnoreNulls),
          ignoreNulls ? "true" : "false"},
-        {cudf_velox::CudfFromVelox::kGpuBatchSizeRows, "1"},
+        {cudf_velox::CudfConfig::kCudfGpuBatchSizeRows, "1"},
     };
     for (const auto steps : {
              AggSteps::kSingle,

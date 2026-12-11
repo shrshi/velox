@@ -446,7 +446,7 @@ TEST_F(AdapterOperatorTest, fromVeloxUsesCudfConfigGpuBatchSizeRowsDefault) {
     AssertQueryBuilder builder(plan);
     if (queryOverride) {
       builder.config(
-          cudf_velox::CudfFromVelox::kGpuBatchSizeRows, *queryOverride);
+          cudf_velox::CudfConfig::kCudfGpuBatchSizeRows, *queryOverride);
     }
     std::shared_ptr<exec::Task> task;
     builder.copyResults(pool(), task);
