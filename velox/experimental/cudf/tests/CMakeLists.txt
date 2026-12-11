@@ -251,6 +251,21 @@ velox_add_cudf_test(
   LIBS ${CUDF_TEST_DEFAULT_LIBS}
 )
 
+# cuDF MarkDistinct Fuzzer (CPU fallback enabled): unsupported operators fall
+# back to CPU.
+add_executable(velox_cudf_mark_distinct_fuzzer MarkDistinctFuzzerRunner.cpp)
+set_target_properties(
+  velox_cudf_mark_distinct_fuzzer
+  PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CUDF_TESTS_OUTPUT_DIR}
+)
+target_link_libraries(
+  velox_cudf_mark_distinct_fuzzer
+  velox_mark_distinct_fuzzer_lib
+  velox_aggregates
+  velox_cudf_exec
+  velox_cudf_fuzzer_setup
+)
+
 velox_add_cudf_test(
   NAME velox_cudf_nested_loop_join_test
   SOURCES Main.cpp NestedLoopJoinTest.cpp
