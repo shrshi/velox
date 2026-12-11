@@ -129,8 +129,9 @@ void CudfTpchBenchmark::initialize() {
   cudf_velox::registerPrestoFunctions(
       cudf_velox::CudfConfig::getInstance().functionNamePrefix);
 
-  queryConfigs_[facebook::velox::cudf_velox::CudfFromVelox::kGpuBatchSizeRows] =
-      std::to_string(FLAGS_cudf_gpu_batch_size_rows);
+  queryConfigs_
+      [facebook::velox::cudf_velox::CudfConfig::kCudfGpuBatchSizeRows] =
+          std::to_string(FLAGS_cudf_gpu_batch_size_rows);
   queryConfigs_[core::QueryConfig::kMaxLocalExchangeBufferSize] =
       std::to_string(FLAGS_cudf_local_exchange_buffer_size);
 }

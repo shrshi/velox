@@ -77,7 +77,7 @@ class CudfRowNumberTest : public OperatorTestBase {
         AssertQueryBuilder(plan)
             .config(cudf_velox::CudfConfig::kCudfEnabled, true)
             .config(cudf_velox::CudfConfig::kCudfAllowCpuFallback, false)
-            .config(cudf_velox::CudfFromVelox::kGpuBatchSizeRows, "1")
+            .config(cudf_velox::CudfConfig::kCudfGpuBatchSizeRows, "1")
             .maxDrivers(1)
             .copyResults(pool(), task);
     facebook::velox::test::assertEqualVectors(expected, actual);

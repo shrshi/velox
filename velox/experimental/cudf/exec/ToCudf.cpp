@@ -556,6 +556,13 @@ void CudfConfig::initialize(
   if (config.find(kCudfOutputMr) != config.end()) {
     outputMemoryResource = config[kCudfOutputMr];
   }
+  if (config.find(kCudfGpuBatchSizeRows) != config.end()) {
+    const auto batchSizeRows =
+        folly::to<int32_t>(config[kCudfGpuBatchSizeRows]);
+    VELOX_USER_CHECK_GT(
+        batchSizeRows, 0, "cuDF GPU batch size in rows must be positive");
+    gpuBatchSizeRows = batchSizeRows;
+  }
   if (config.find(kCudfBatchSizeMinThreshold) != config.end()) {
     const auto targetRows =
         folly::to<int32_t>(config[kCudfBatchSizeMinThreshold]);

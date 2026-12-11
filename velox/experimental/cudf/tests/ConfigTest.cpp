@@ -39,12 +39,14 @@ TEST(ConfigTest, cudfConfig) {
       {CudfConfig::kCudfStreamingGroupbyEnabled, "true"},
       {CudfConfig::kCudfStreamingGroupbyCapacityMultiplier, "3.5"},
       {CudfConfig::kCudfAllowCpuFallback, "false"},
+      {CudfConfig::kCudfGpuBatchSizeRows, "4096"},
       {CudfConfig::kCudfBatchSizeMinThreshold, "123456"},
       {CudfConfig::kCudfBatchSizeMinBytes, "2147483648"}};
 
   CudfConfig config;
   ASSERT_FALSE(config.streamingGroupbyEnabled);
   ASSERT_EQ(config.streamingGroupbyCapacityMultiplier, 2.0);
+  ASSERT_EQ(config.gpuBatchSizeRows, 100'000);
   config.initialize(std::move(options));
   ASSERT_EQ(config.enabled, false);
   ASSERT_EQ(config.debugEnabled, true);
@@ -54,6 +56,7 @@ TEST(ConfigTest, cudfConfig) {
   ASSERT_EQ(config.streamingGroupbyEnabled, true);
   ASSERT_EQ(config.streamingGroupbyCapacityMultiplier, 3.5);
   ASSERT_EQ(config.allowCpuFallback, false);
+  ASSERT_EQ(config.gpuBatchSizeRows, 4096);
   ASSERT_EQ(config.batchSizeMinThreshold, 123'456);
   ASSERT_EQ(config.batchSizeMinBytes.value(), 2'147'483'648);
 }
@@ -76,6 +79,18 @@ TEST(ConfigTest, rejectsNonPositiveBatchConcatTargets) {
   VELOX_ASSERT_USER_THROW(
       initialize(CudfConfig::kCudfBatchSizeMinBytes, "-1"),
       "cuDF BatchConcat minimum byte target must be a positive integer: -1");
+}
+
+TEST(ConfigTest, rejectsNonPositiveGpuBatchSizeRows) {
+  auto initialize = [](const char* value) {
+    CudfConfig config;
+    config.initialize({{CudfConfig::kCudfGpuBatchSizeRows, value}});
+  };
+
+  VELOX_ASSERT_USER_THROW(
+      initialize("0"), "cuDF GPU batch size in rows must be positive");
+  VELOX_ASSERT_USER_THROW(
+      initialize("-1"), "cuDF GPU batch size in rows must be positive");
 }
 
 } // namespace facebook::velox::cudf_velox::test

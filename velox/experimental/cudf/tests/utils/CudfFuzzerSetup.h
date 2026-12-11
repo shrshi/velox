@@ -16,7 +16,9 @@
 
 #pragma once
 
+#include <cstdint>
 #include <memory>
+#include <optional>
 
 namespace facebook::velox::cudf_velox::test {
 
@@ -31,7 +33,11 @@ namespace facebook::velox::cudf_velox::test {
 /// cuDF.
 class CudfFuzzerSetup {
  public:
-  CudfFuzzerSetup();
+  /// If gpuBatchSizeRows is set, overrides CudfConfig::gpuBatchSizeRows for the
+  /// lifetime of this guard, preventing CudfFromVelox from coalescing small
+  /// fuzzer batches into a single GPU batch.
+  explicit CudfFuzzerSetup(
+      std::optional<int32_t> gpuBatchSizeRows = std::nullopt);
   ~CudfFuzzerSetup();
 
   CudfFuzzerSetup(const CudfFuzzerSetup&) = delete;
@@ -42,6 +48,7 @@ class CudfFuzzerSetup {
  private:
   class OperatorCounter;
   std::shared_ptr<OperatorCounter> operatorCounter_;
+  std::optional<int32_t> savedGpuBatchSizeRows_;
 };
 
 } // namespace facebook::velox::cudf_velox::test

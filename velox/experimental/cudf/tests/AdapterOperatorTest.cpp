@@ -30,6 +30,8 @@
 #include "velox/functions/prestosql/registration/RegistrationFunctions.h"
 #include "velox/type/tests/utils/CustomTypesForTesting.h"
 
+#include <folly/ScopeGuard.h>
+
 using namespace facebook::velox;
 using namespace facebook::velox::exec;
 using namespace facebook::velox::exec::test;
@@ -427,6 +429,33 @@ TEST_F(AdapterOperatorTest, fromVeloxRejectsDeviceInput) {
   VELOX_ASSERT_THROW(
       AssertQueryBuilder(plan).copyResults(pool()),
       "CudfFromVelox received a device-resident CudfVector");
+}
+
+TEST_F(AdapterOperatorTest, fromVeloxUsesCudfConfigGpuBatchSizeRowsDefault) {
+  auto& config = cudf_velox::CudfConfig::getInstance();
+  auto guard = folly::makeGuard([&config, saved = config.gpuBatchSizeRows] {
+    config.gpuBatchSizeRows = saved;
+  });
+
+  auto batch = makeNamedRowVector("c0", makeFlatVector<int64_t>({1, 2}));
+  auto plan = PlanBuilder()
+                  .values({batch, batch, batch})
+                  .project({"c0 + 1 as x"})
+                  .planNode();
+  auto fromVeloxOutputVectors = [&](std::optional<std::string> queryOverride) {
+    AssertQueryBuilder builder(plan);
+    if (queryOverride) {
+      builder.config(
+          cudf_velox::CudfConfig::kCudfGpuBatchSizeRows, *queryOverride);
+    }
+    std::shared_ptr<exec::Task> task;
+    builder.copyResults(pool(), task);
+    return task->taskStats().operatorStats().at("CudfFromVelox").outputVectors;
+  };
+
+  config.gpuBatchSizeRows = 2;
+  EXPECT_EQ(fromVeloxOutputVectors(std::nullopt), 3);
+  EXPECT_EQ(fromVeloxOutputVectors("1000"), 1);
 }
 
 // A declared key with custom comparison keeps the operator on CPU.
