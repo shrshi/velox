@@ -1254,7 +1254,7 @@ bool detail::isLazyNotLoadedImpl(const BaseVector& vector) {
   }
 }
 
-const SelectivityVector& detail::selectSourceRows(
+const SelectivityVector& BaseVector::selectSourceRows(
     vector_size_t sourceSize,
     const SelectivityVector& rows,
     const vector_size_t* toSourceRow,
@@ -1274,9 +1274,9 @@ const SelectivityVector& detail::selectSourceRows(
   return sourceRows;
 }
 
-void detail::selectSourceRows(
+void BaseVector::selectSourceRows(
     vector_size_t sourceSize,
-    const folly::Range<const BaseVector::CopyRange*>& ranges,
+    const folly::Range<const CopyRange*>& ranges,
     SelectivityVector& sourceRows) {
   sourceRows.resizeFill(sourceSize, false);
   for (const auto& range : ranges) {

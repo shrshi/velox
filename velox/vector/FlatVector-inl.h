@@ -267,8 +267,8 @@ void FlatVector<T>::copyValuesAndNulls(
     rows.clearNulls(rawNulls);
   } else {
     SelectivityVector sourceRows;
-    const auto& rowsToDecode =
-        detail::selectSourceRows(source->size(), rows, toSourceRow, sourceRows);
+    const auto& rowsToDecode = BaseVector::selectSourceRows(
+        source->size(), rows, toSourceRow, sourceRows);
     DecodedVector decoded(*source, rowsToDecode);
     if (toSourceRow == nullptr) {
       rows.applyToSelected([&](auto row) {

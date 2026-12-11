@@ -3670,6 +3670,177 @@ TEST_F(VectorTest, rowCopyRangesDecodesOnlySelectedSourceRows) {
       10, copiedDirect->childAt(0)->as<FlatVector<int64_t>>()->valueAt(2));
 }
 
+TEST_F(VectorTest, fuzzCopyAndCopyRanges) {
+  // Fuzzes copy (with and without toSourceRow) and copyRanges across scalar and
+  // complex types and encodings, poisoning dictionary indices and array/map
+  // offsets/sizes in RowVector children at null struct rows.
+  constexpr vector_size_t kSize = 64;
+  VectorFuzzer::Options options;
+  options.vectorSize = kSize;
+  options.nullRatio = 0.3;
+  options.dictionaryHasNulls = true;
+  options.allowConstantVector = true;
+  options.allowDictionaryVector = true;
+  options.allowLazyVector = false;
+
+  // Recursively poisons child dictionary indices and array/map offsets/sizes at
+  // rows where an enclosing RowVector is null.
+  std::function<void(const VectorPtr&)> poisonRowNullChildren =
+      [&](const VectorPtr& vec) {
+        if (!vec) {
+          return;
+        }
+        switch (vec->encoding()) {
+          case VectorEncoding::Simple::DICTIONARY:
+          case VectorEncoding::Simple::CONSTANT:
+            poisonRowNullChildren(vec->valueVector());
+            return;
+          case VectorEncoding::Simple::ARRAY:
+            poisonRowNullChildren(vec->asUnchecked<ArrayVector>()->elements());
+            return;
+          case VectorEncoding::Simple::MAP: {
+            auto* map = vec->asUnchecked<MapVector>();
+            poisonRowNullChildren(map->mapKeys());
+            poisonRowNullChildren(map->mapValues());
+            return;
+          }
+          case VectorEncoding::Simple::ROW: {
+            auto* row = vec->asUnchecked<RowVector>();
+            const auto* rawNulls = row->rawNulls();
+            for (const auto& child : row->children()) {
+              if (!child) {
+                continue;
+              }
+              if (rawNulls != nullptr) {
+                const auto limit = std::min(row->size(), child->size());
+                if (child->encoding() == VectorEncoding::Simple::DICTIONARY &&
+                    child->wrapInfo()->isMutable()) {
+                  auto* rawIndices =
+                      child->wrapInfo()->asMutable<vector_size_t>();
+                  for (vector_size_t i = 0; i < limit; ++i) {
+                    if (bits::isBitNull(rawNulls, i)) {
+                      rawIndices[i] = 100'000'000;
+                    }
+                  }
+                } else if (
+                    child->encoding() == VectorEncoding::Simple::ARRAY ||
+                    child->encoding() == VectorEncoding::Simple::MAP) {
+                  auto* arr = child->asUnchecked<ArrayVectorBase>();
+                  if (arr->offsets()->isMutable() &&
+                      arr->sizes()->isMutable()) {
+                    auto* rawOffsets =
+                        arr->offsets()->asMutable<vector_size_t>();
+                    auto* rawSizes = arr->sizes()->asMutable<vector_size_t>();
+                    for (vector_size_t i = 0; i < limit; ++i) {
+                      if (bits::isBitNull(rawNulls, i)) {
+                        rawOffsets[i] = 100'000'000;
+                        rawSizes[i] = 100'000'000;
+                      }
+                    }
+                  }
+                }
+              }
+              poisonRowNullChildren(child);
+            }
+            return;
+          }
+          default:
+            return;
+        }
+      };
+
+  const std::vector<TypePtr> types = {
+      BIGINT(),
+      BOOLEAN(),
+      VARCHAR(),
+      ARRAY(BIGINT()),
+      MAP(INTEGER(), VARCHAR()),
+      ROW(
+          {BIGINT(),
+           VARCHAR(),
+           ARRAY(INTEGER()),
+           MAP(INTEGER(), BIGINT()),
+           ROW({BIGINT(), VARCHAR()})}),
+  };
+
+  auto otherPool = rootPool_->addLeafChild("fuzzCopyOtherPool");
+  for (uint32_t seed = 1; seed <= 10; ++seed) {
+    VectorFuzzer fuzzer(options, pool(), seed);
+    std::mt19937 rng(seed);
+    for (const auto& type : types) {
+      SCOPED_TRACE(fmt::format("seed={} type={}", seed, type->toString()));
+      auto source = fuzzer.fuzz(type);
+      // Materialize a flat reference before poisoning null-struct children.
+      auto reference = BaseVector::create(type, kSize, pool());
+      reference->copy(source.get(), SelectivityVector(kSize), nullptr);
+
+      poisonRowNullChildren(source);
+
+      // 1. copy(source, rows, nullptr) with random row selection.
+      SelectivityVector rows(kSize, false);
+      for (vector_size_t i = 0; i < kSize; ++i) {
+        if (rng() % 2 == 0) {
+          rows.setValid(i, true);
+        }
+      }
+      rows.updateBounds();
+      for (auto* targetPool : {pool(), otherPool.get()}) {
+        auto target = BaseVector::create(type, kSize, targetPool);
+        target->copy(source.get(), rows, nullptr);
+        rows.applyToSelected([&](vector_size_t row) {
+          EXPECT_TRUE(target->equalValueAt(reference.get(), row, row))
+              << "copy(rows, nullptr) mismatch at row " << row;
+        });
+      }
+
+      // 2. copy(source, mappedRows, toSourceRow) with random mapping.
+      constexpr vector_size_t kMappedSize = 32;
+      auto toSource = allocateIndices(kMappedSize, pool());
+      auto* rawToSource = toSource->asMutable<vector_size_t>();
+      SelectivityVector mappedRows(kMappedSize, false);
+      for (vector_size_t i = 0; i < kMappedSize; ++i) {
+        if (rng() % 2 == 0) {
+          mappedRows.setValid(i, true);
+          rawToSource[i] = static_cast<vector_size_t>(rng() % kSize);
+        }
+      }
+      mappedRows.updateBounds();
+      for (auto* targetPool : {pool(), otherPool.get()}) {
+        auto target = BaseVector::create(type, kMappedSize, targetPool);
+        target->copy(source.get(), mappedRows, rawToSource);
+        mappedRows.applyToSelected([&](vector_size_t row) {
+          EXPECT_TRUE(
+              target->equalValueAt(reference.get(), row, rawToSource[row]))
+              << "copy(rows, toSourceRow) mismatch at row " << row;
+        });
+      }
+
+      // 3. copyRanges(source, ranges) with random ranges.
+      std::vector<BaseVector::CopyRange> ranges;
+      vector_size_t targetOffset = 0;
+      while (targetOffset < kMappedSize) {
+        const vector_size_t count = std::min<vector_size_t>(
+            (rng() % 4) + 1, kMappedSize - targetOffset);
+        const vector_size_t sourceStart =
+            static_cast<vector_size_t>(rng() % (kSize - count + 1));
+        ranges.push_back({sourceStart, targetOffset, count});
+        targetOffset += count;
+      }
+      for (auto* targetPool : {pool(), otherPool.get()}) {
+        auto target = BaseVector::create(type, kMappedSize, targetPool);
+        target->copyRanges(source.get(), ranges);
+        for (const auto& range : ranges) {
+          for (vector_size_t i = 0; i < range.count; ++i) {
+            EXPECT_TRUE(target->equalValueAt(
+                reference.get(), range.targetIndex + i, range.sourceIndex + i))
+                << "copyRanges mismatch at target " << (range.targetIndex + i);
+          }
+        }
+      }
+    }
+  }
+}
+
 TEST_F(VectorTest, containsNullAtIntegers) {
   VectorPtr data = makeFlatVector<int32_t>({1, 2, 3});
   for (auto i = 0; i < data->size(); ++i) {
