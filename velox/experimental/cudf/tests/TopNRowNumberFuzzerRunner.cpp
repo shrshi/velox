@@ -62,6 +62,7 @@ DEFINE_int64(allocator_capacity, 8L << 30, "Allocator capacity in bytes.");
 
 DEFINE_int64(arbitrator_capacity, 6L << 30, "Arbitrator capacity in bytes.");
 
+DECLARE_int32(batch_size);
 DECLARE_bool(enable_spill);
 
 using namespace facebook::velox;
@@ -84,6 +85,6 @@ int main(int argc, char** argv) {
       "topn_row_number_fuzzer",
       FLAGS_req_timeout_ms);
   const size_t initialSeed = FLAGS_seed == 0 ? std::time(nullptr) : FLAGS_seed;
-  cudf_velox::test::CudfFuzzerSetup cudfSetup;
+  cudf_velox::test::CudfFuzzerSetup cudfSetup(FLAGS_batch_size);
   exec::topNRowNumberFuzzer(initialSeed, std::move(referenceQueryRunner));
 }
