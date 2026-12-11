@@ -181,10 +181,6 @@ class VectorFuzzer {
     /// Probability of a inMap buffer being null (suggesting key is present in
     /// all rows).
     double inMapNullRatio{.1};
-
-    /// If true, write out-of-range indices and offsets/sizes into children of a
-    /// RowVector at its null rows (similar to dictionary/array/map nulls).
-    bool fuzzDataBehindRowNulls{false};
   };
 
   // Suppress spurious warnings in GCC 12.4 and later

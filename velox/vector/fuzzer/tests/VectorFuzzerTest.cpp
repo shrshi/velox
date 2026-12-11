@@ -567,7 +567,6 @@ TEST_F(VectorFuzzerTest, fuzzDataBehindNulls) {
     VectorFuzzer::Options opts;
     opts.nullRatio = 0.5;
     opts.dictionaryHasNulls = false;
-    opts.fuzzDataBehindRowNulls = true;
     VectorFuzzer fuzzer(opts, pool());
 
     auto dictChild =

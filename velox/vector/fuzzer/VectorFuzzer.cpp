@@ -898,7 +898,7 @@ void VectorFuzzer::fuzzDataBehindRowNulls(
     const std::vector<VectorPtr>& children,
     const uint64_t* rawNulls,
     vector_size_t size) {
-  if (!opts_.fuzzDataBehindRowNulls || rawNulls == nullptr) {
+  if (rawNulls == nullptr) {
     return;
   }
   for (const auto& child : children) {
