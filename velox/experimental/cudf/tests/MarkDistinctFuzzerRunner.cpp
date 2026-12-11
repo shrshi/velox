@@ -27,7 +27,6 @@
 
 #include "velox/experimental/cudf/tests/utils/CudfFuzzerSetup.h"
 
-#include "velox/common/memory/SharedArbitrator.h"
 #include "velox/exec/fuzzer/FuzzerUtil.h"
 #include "velox/exec/fuzzer/MarkDistinctFuzzer.h"
 #include "velox/exec/fuzzer/ReferenceQueryRunner.h"
