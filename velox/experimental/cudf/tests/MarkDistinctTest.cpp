@@ -97,7 +97,12 @@ TEST_F(CudfMarkDistinctTest, multiBatch) {
                   .markDistinct("m", {"c0"})
                   .planNode();
 
-  auto result = AssertQueryBuilder(plan).copyResults(pool());
+  std::shared_ptr<exec::Task> task;
+  auto result = AssertQueryBuilder(plan)
+                    .config(cudf_velox::CudfConfig::kCudfGpuBatchSizeRows, "3")
+                    .copyResults(pool(), task);
+  EXPECT_EQ(
+      task->taskStats().operatorStats().at("CudfMarkDistinct").inputVectors, 2);
 
   // Result should have 6 rows total; check markers
   ASSERT_EQ(6, result->size());
@@ -224,7 +229,12 @@ TEST_F(CudfMarkDistinctTest, threeBatches) {
                   .markDistinct("m", {"c0"})
                   .planNode();
 
-  auto result = AssertQueryBuilder(plan).copyResults(pool());
+  std::shared_ptr<exec::Task> task;
+  auto result = AssertQueryBuilder(plan)
+                    .config(cudf_velox::CudfConfig::kCudfGpuBatchSizeRows, "2")
+                    .copyResults(pool(), task);
+  EXPECT_EQ(
+      task->taskStats().operatorStats().at("CudfMarkDistinct").inputVectors, 3);
 
   ASSERT_EQ(7, result->size());
   auto markers = result->childAt(1)->asFlatVector<bool>();
@@ -250,7 +260,12 @@ TEST_F(CudfMarkDistinctTest, allDuplicates) {
                   .markDistinct("m", {"c0"})
                   .planNode();
 
-  auto result = AssertQueryBuilder(plan).copyResults(pool());
+  std::shared_ptr<exec::Task> task;
+  auto result = AssertQueryBuilder(plan)
+                    .config(cudf_velox::CudfConfig::kCudfGpuBatchSizeRows, "3")
+                    .copyResults(pool(), task);
+  EXPECT_EQ(
+      task->taskStats().operatorStats().at("CudfMarkDistinct").inputVectors, 2);
 
   ASSERT_EQ(7, result->size());
   auto markers = result->childAt(1)->asFlatVector<bool>();
@@ -275,7 +290,12 @@ TEST_F(CudfMarkDistinctTest, emptyBatch) {
                   .markDistinct("m", {"c0"})
                   .planNode();
 
-  auto result = AssertQueryBuilder(plan).copyResults(pool());
+  std::shared_ptr<exec::Task> task;
+  auto result = AssertQueryBuilder(plan)
+                    .config(cudf_velox::CudfConfig::kCudfGpuBatchSizeRows, "2")
+                    .copyResults(pool(), task);
+  EXPECT_EQ(
+      task->taskStats().operatorStats().at("CudfMarkDistinct").inputVectors, 2);
 
   // Result should have 4 rows (2 + 0 + 2)
   ASSERT_EQ(4, result->size());
@@ -315,7 +335,7 @@ TEST_F(CudfMarkDistinctTest, persistentStateAcrossInputStreams) {
                   .planNode();
 
   auto result = AssertQueryBuilder(plan)
-                    .config("velox.cudf.gpu_batch_size_rows", "2")
+                    .config(cudf_velox::CudfConfig::kCudfGpuBatchSizeRows, "2")
                     .copyResults(pool());
 
   ASSERT_EQ(1, result->size());
