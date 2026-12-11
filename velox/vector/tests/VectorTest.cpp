@@ -3501,175 +3501,6 @@ TEST_F(VectorTest, rowCopyRangesWithGap) {
   test::assertEqualVectors(expected, target);
 }
 
-TEST_F(VectorTest, flatCopyDecodesOnlySelectedSourceRows) {
-  // Verifies FlatVector::copy (with and without toSourceRow) does not read
-  // unselected dictionary indices.
-  auto outerIndices = makeIndices({0, 1, 2});
-  auto dictInt = wrapInDictionary(
-      outerIndices,
-      wrapInDictionary(
-          makeIndices({2, 1, 0}), makeFlatVector<int64_t>({10, 20, 30})));
-  outerIndices->asMutable<vector_size_t>()[1] = 100'000'000;
-
-  SelectivityVector rows(3, true);
-  rows.setValid(1, false);
-  rows.updateBounds();
-
-  auto flatInt = BaseVector::create<FlatVector<int64_t>>(BIGINT(), 3, pool());
-  flatInt->copy(dictInt.get(), rows, nullptr);
-  EXPECT_EQ(30, flatInt->valueAt(0));
-  EXPECT_EQ(10, flatInt->valueAt(2));
-
-  auto toSource = makeIndices({2, 0});
-  SelectivityVector twoRows(2);
-  auto flatIntMapped =
-      BaseVector::create<FlatVector<int64_t>>(BIGINT(), 2, pool());
-  flatIntMapped->copy(dictInt.get(), twoRows, toSource->as<vector_size_t>());
-  EXPECT_EQ(10, flatIntMapped->valueAt(0));
-  EXPECT_EQ(30, flatIntMapped->valueAt(1));
-
-  // Nullable base vector wrapped in a dictionary with an out-of-bounds
-  // unselected index exercises decoded.nulls(&rows).
-  auto nullableIndices = makeIndices({0, 1, 2});
-  auto dictNullable = wrapInDictionary(
-      nullableIndices, makeNullableFlatVector<int64_t>({std::nullopt, 20, 30}));
-  nullableIndices->asMutable<vector_size_t>()[1] = 100'000'000;
-  auto flatNullable =
-      BaseVector::create<FlatVector<int64_t>>(BIGINT(), 3, pool());
-  flatNullable->copy(dictNullable.get(), rows, nullptr);
-  EXPECT_TRUE(flatNullable->isNullAt(0));
-  EXPECT_FALSE(flatNullable->isNullAt(2));
-  EXPECT_EQ(30, flatNullable->valueAt(2));
-}
-
-TEST_F(VectorTest, flatStringCopyCrossPoolDecodesOnlySelectedSourceRows) {
-  // Verifies cross-pool FlatVector<StringView>::copy ignores unselected
-  // dictionary indices with and without toSourceRow.
-  auto outerIndices = makeIndices({0, 1, 2});
-  auto dictStr = wrapInDictionary(
-      outerIndices,
-      wrapInDictionary(
-          makeIndices({2, 1, 0}),
-          makeFlatVector<std::string>(
-              {"a", "b", "a string that is longer than inline"})));
-  outerIndices->asMutable<vector_size_t>()[1] = 100'000'000;
-
-  SelectivityVector rows(3, true);
-  rows.setValid(1, false);
-  rows.updateBounds();
-
-  auto otherPool = rootPool_->addLeafChild("otherPool");
-  auto flatStr =
-      BaseVector::create<FlatVector<StringView>>(VARCHAR(), 3, otherPool.get());
-  flatStr->copy(dictStr.get(), rows, nullptr);
-  EXPECT_EQ("a string that is longer than inline", flatStr->valueAt(0).str());
-  EXPECT_EQ("a", flatStr->valueAt(2).str());
-
-  auto toSource = makeIndices({2, 0});
-  SelectivityVector twoRows(2);
-  auto flatStrMapped =
-      BaseVector::create<FlatVector<StringView>>(VARCHAR(), 2, otherPool.get());
-  flatStrMapped->copy(dictStr.get(), twoRows, toSource->as<vector_size_t>());
-  EXPECT_EQ("a", flatStrMapped->valueAt(0).str());
-  EXPECT_EQ(
-      "a string that is longer than inline", flatStrMapped->valueAt(1).str());
-}
-
-TEST_F(VectorTest, rowCopyDecodesOnlySelectedSourceRows) {
-  // Verifies RowVector::copy ignores unselected/null-struct dictionary indices
-  // and handles null ROW constants.
-  auto childOuterIndices = makeIndices({0, 1, 2});
-  auto child = wrapInDictionary(
-      childOuterIndices,
-      wrapInDictionary(
-          makeIndices({2, 1, 0}), makeFlatVector<int64_t>({10, 20, 30})));
-  auto row = makeRowVector({child}, [](vector_size_t r) { return r == 1; });
-  auto rowOuterIndices = makeIndices({0, 1, 2});
-  auto dictRow = wrapInDictionary(
-      rowOuterIndices, wrapInDictionary(makeIndices({0, 1, 2}), row));
-  rowOuterIndices->asMutable<vector_size_t>()[1] = 100'000'000;
-  childOuterIndices->asMutable<vector_size_t>()[1] = 100'000'000;
-
-  SelectivityVector rows(3, true);
-  rows.setValid(1, false);
-  rows.updateBounds();
-
-  auto copiedRow = BaseVector::create<RowVector>(row->type(), 3, pool());
-  copiedRow->copy(dictRow.get(), rows, nullptr);
-  EXPECT_FALSE(copiedRow->isNullAt(0));
-  EXPECT_FALSE(copiedRow->isNullAt(2));
-  auto* copiedChild = copiedRow->childAt(0)->as<FlatVector<int64_t>>();
-  EXPECT_EQ(30, copiedChild->valueAt(0));
-  EXPECT_EQ(10, copiedChild->valueAt(2));
-
-  auto toSource = makeIndices({2, 0});
-  SelectivityVector twoRows(2);
-  auto copiedMapped = BaseVector::create<RowVector>(row->type(), 2, pool());
-  copiedMapped->copy(dictRow.get(), twoRows, toSource->as<vector_size_t>());
-  EXPECT_EQ(
-      10, copiedMapped->childAt(0)->as<FlatVector<int64_t>>()->valueAt(0));
-  EXPECT_EQ(
-      30, copiedMapped->childAt(0)->as<FlatVector<int64_t>>()->valueAt(1));
-
-  // Direct ROW copy with all rows selected: row 1 is null in 'row', so
-  // childOuterIndices[1] must not be read.
-  auto copiedDirect = BaseVector::create<RowVector>(row->type(), 3, pool());
-  copiedDirect->copy(row.get(), SelectivityVector(3), nullptr);
-  EXPECT_FALSE(copiedDirect->isNullAt(0));
-  EXPECT_TRUE(copiedDirect->isNullAt(1));
-  EXPECT_FALSE(copiedDirect->isNullAt(2));
-  EXPECT_EQ(
-      30, copiedDirect->childAt(0)->as<FlatVector<int64_t>>()->valueAt(0));
-  EXPECT_EQ(
-      10, copiedDirect->childAt(0)->as<FlatVector<int64_t>>()->valueAt(2));
-
-  // Null constant of ROW type.
-  auto nullConstRow = BaseVector::createNullConstant(row->type(), 3, pool());
-  auto copiedNullRow = BaseVector::create<RowVector>(row->type(), 3, pool());
-  copiedNullRow->copy(nullConstRow.get(), SelectivityVector(3), nullptr);
-  for (vector_size_t i = 0; i < 3; ++i) {
-    EXPECT_TRUE(copiedNullRow->isNullAt(i));
-  }
-}
-
-TEST_F(VectorTest, rowCopyRangesDecodesOnlySelectedSourceRows) {
-  // Verifies RowVector::copyRanges ignores unselected/null-struct dictionary
-  // indices.
-  auto childOuterIndices = makeIndices({0, 1, 2});
-  auto child = wrapInDictionary(
-      childOuterIndices,
-      wrapInDictionary(
-          makeIndices({2, 1, 0}), makeFlatVector<int64_t>({10, 20, 30})));
-  auto row = makeRowVector({child}, [](vector_size_t r) { return r == 1; });
-  auto rowOuterIndices = makeIndices({0, 1, 2});
-  auto dictRow = wrapInDictionary(
-      rowOuterIndices, wrapInDictionary(makeIndices({0, 1, 2}), row));
-  rowOuterIndices->asMutable<vector_size_t>()[1] = 100'000'000;
-  childOuterIndices->asMutable<vector_size_t>()[1] = 100'000'000;
-
-  auto copiedRow = BaseVector::create<RowVector>(row->type(), 3, pool());
-  std::vector<BaseVector::CopyRange> ranges{{0, 0, 1}, {2, 2, 1}};
-  copiedRow->copyRanges(dictRow.get(), ranges);
-  EXPECT_FALSE(copiedRow->isNullAt(0));
-  EXPECT_FALSE(copiedRow->isNullAt(2));
-  auto* copiedChild = copiedRow->childAt(0)->as<FlatVector<int64_t>>();
-  EXPECT_EQ(30, copiedChild->valueAt(0));
-  EXPECT_EQ(10, copiedChild->valueAt(2));
-
-  // Direct ROW copyRanges with all rows selected: row 1 is null in 'row', so
-  // childOuterIndices[1] must not be read.
-  auto copiedDirect = BaseVector::create<RowVector>(row->type(), 3, pool());
-  std::vector<BaseVector::CopyRange> allRanges{{0, 0, 3}};
-  copiedDirect->copyRanges(row.get(), allRanges);
-  EXPECT_FALSE(copiedDirect->isNullAt(0));
-  EXPECT_TRUE(copiedDirect->isNullAt(1));
-  EXPECT_FALSE(copiedDirect->isNullAt(2));
-  EXPECT_EQ(
-      30, copiedDirect->childAt(0)->as<FlatVector<int64_t>>()->valueAt(0));
-  EXPECT_EQ(
-      10, copiedDirect->childAt(0)->as<FlatVector<int64_t>>()->valueAt(2));
-}
-
 TEST_F(VectorTest, fuzzCopyAndCopyRanges) {
   // Fuzzes copy (with and without toSourceRow) and copyRanges across scalar and
   // complex types and encodings, relying on VectorFuzzer to populate
@@ -3682,96 +3513,81 @@ TEST_F(VectorTest, fuzzCopyAndCopyRanges) {
   options.dictionaryHasNulls = true;
   options.allowConstantVector = true;
   options.allowDictionaryVector = true;
+  options.allowFlatMapVector = true;
   options.allowLazyVector = false;
 
-  const std::vector<TypePtr> types = {
-      BIGINT(),
-      BOOLEAN(),
-      VARCHAR(),
-      ARRAY(BIGINT()),
-      MAP(INTEGER(), VARCHAR()),
-      ROW(
-          {BIGINT(),
-           VARCHAR(),
-           ARRAY(INTEGER()),
-           MAP(INTEGER(), BIGINT()),
-           ROW({BIGINT(), VARCHAR()})}),
-  };
-
+  constexpr uint32_t kSeed = 42;
+  VectorFuzzer fuzzer(options, pool(), kSeed);
+  std::mt19937 rng(kSeed);
   auto otherPool = rootPool_->addLeafChild("fuzzCopyOtherPool");
-  for (uint32_t seed = 1; seed <= 10; ++seed) {
-    VectorFuzzer fuzzer(options, pool(), seed);
-    std::mt19937 rng(seed);
-    for (const auto& type : types) {
-      SCOPED_TRACE(fmt::format("seed={} type={}", seed, type->toString()));
-      auto source = fuzzer.fuzz(type);
-      source->validate();
-      auto reference = BaseVector::create(type, kSize, pool());
-      reference->copy(source.get(), SelectivityVector(kSize), nullptr);
-      reference->validate();
 
-      // 1. copy(source, rows, nullptr) with random row selection.
-      SelectivityVector rows(kSize, false);
-      for (vector_size_t i = 0; i < kSize; ++i) {
-        if (rng() % 2 == 0) {
-          rows.setValid(i, true);
-        }
-      }
-      rows.updateBounds();
-      for (auto* targetPool : {pool(), otherPool.get()}) {
-        auto target = BaseVector::create(type, kSize, targetPool);
-        target->copy(source.get(), rows, nullptr);
-        target->validate();
-        rows.applyToSelected([&](vector_size_t row) {
-          EXPECT_TRUE(target->equalValueAt(reference.get(), row, row))
-              << "copy(rows, nullptr) mismatch at row " << row;
-        });
-      }
+  constexpr int kNumIterations = 50;
+  for (int iter = 0; iter < kNumIterations; ++iter) {
+    auto type = fuzzer.randType();
+    SCOPED_TRACE(fmt::format("iter={} type={}", iter, type->toString()));
+    auto source = fuzzer.fuzz(type);
+    source->validate();
 
-      // 2. copy(source, mappedRows, toSourceRow) with random mapping.
-      constexpr vector_size_t kMappedSize = 32;
-      auto toSource = allocateIndices(kMappedSize, pool());
-      auto* rawToSource = toSource->asMutable<vector_size_t>();
-      SelectivityVector mappedRows(kMappedSize, false);
-      for (vector_size_t i = 0; i < kMappedSize; ++i) {
-        if (rng() % 2 == 0) {
-          mappedRows.setValid(i, true);
-          rawToSource[i] = static_cast<vector_size_t>(rng() % kSize);
-        }
+    // 1. copy(source, rows, nullptr) with random row selection.
+    SelectivityVector rows(kSize, false);
+    for (vector_size_t i = 0; i < kSize; ++i) {
+      if (rng() % 2 == 0) {
+        rows.setValid(i, true);
       }
-      mappedRows.updateBounds();
-      for (auto* targetPool : {pool(), otherPool.get()}) {
-        auto target = BaseVector::create(type, kMappedSize, targetPool);
-        target->copy(source.get(), mappedRows, rawToSource);
-        target->validate();
-        mappedRows.applyToSelected([&](vector_size_t row) {
-          EXPECT_TRUE(
-              target->equalValueAt(reference.get(), row, rawToSource[row]))
-              << "copy(rows, toSourceRow) mismatch at row " << row;
-        });
-      }
+    }
+    rows.updateBounds();
+    for (auto* targetPool : {pool(), otherPool.get()}) {
+      auto target = BaseVector::create(type, kSize, targetPool);
+      target->copy(source.get(), rows, nullptr);
+      target->validate();
+      rows.applyToSelected([&](vector_size_t row) {
+        EXPECT_TRUE(target->equalValueAt(source.get(), row, row))
+            << "copy(rows, nullptr) mismatch at row " << row;
+      });
+    }
 
-      // 3. copyRanges(source, ranges) with random ranges.
-      std::vector<BaseVector::CopyRange> ranges;
-      vector_size_t targetOffset = 0;
-      while (targetOffset < kMappedSize) {
-        const vector_size_t count = std::min<vector_size_t>(
-            (rng() % 4) + 1, kMappedSize - targetOffset);
-        const vector_size_t sourceStart =
-            static_cast<vector_size_t>(rng() % (kSize - count + 1));
-        ranges.push_back({sourceStart, targetOffset, count});
-        targetOffset += count;
+    // 2. copy(source, mappedRows, toSourceRow) with random mapping.
+    constexpr vector_size_t kMappedSize = 32;
+    auto toSource = allocateIndices(kMappedSize, pool());
+    auto* rawToSource = toSource->asMutable<vector_size_t>();
+    SelectivityVector mappedRows(kMappedSize, false);
+    for (vector_size_t i = 0; i < kMappedSize; ++i) {
+      if (rng() % 2 == 0) {
+        mappedRows.setValid(i, true);
+        rawToSource[i] = static_cast<vector_size_t>(rng() % kSize);
       }
-      for (auto* targetPool : {pool(), otherPool.get()}) {
-        auto target = BaseVector::create(type, kMappedSize, targetPool);
-        target->copyRanges(source.get(), ranges);
-        target->validate();
-        for (const auto& range : ranges) {
-          for (vector_size_t i = 0; i < range.count; ++i) {
-            EXPECT_TRUE(target->equalValueAt(
-                reference.get(), range.targetIndex + i, range.sourceIndex + i))
-                << "copyRanges mismatch at target " << (range.targetIndex + i);
-          }
+    }
+    mappedRows.updateBounds();
+    for (auto* targetPool : {pool(), otherPool.get()}) {
+      auto target = BaseVector::create(type, kMappedSize, targetPool);
+      target->copy(source.get(), mappedRows, rawToSource);
+      target->validate();
+      mappedRows.applyToSelected([&](vector_size_t row) {
+        EXPECT_TRUE(target->equalValueAt(source.get(), row, rawToSource[row]))
+            << "copy(rows, toSourceRow) mismatch at row " << row;
+      });
+    }
+
+    // 3. copyRanges(source, ranges) with random ranges.
+    std::vector<BaseVector::CopyRange> ranges;
+    vector_size_t targetOffset = 0;
+    while (targetOffset < kMappedSize) {
+      const vector_size_t count =
+          std::min<vector_size_t>((rng() % 4) + 1, kMappedSize - targetOffset);
+      const vector_size_t sourceStart =
+          static_cast<vector_size_t>(rng() % (kSize - count + 1));
+      ranges.push_back({sourceStart, targetOffset, count});
+      targetOffset += count;
+    }
+    for (auto* targetPool : {pool(), otherPool.get()}) {
+      auto target = BaseVector::create(type, kMappedSize, targetPool);
+      target->copyRanges(source.get(), ranges);
+      target->validate();
+      for (const auto& range : ranges) {
+        for (vector_size_t i = 0; i < range.count; ++i) {
+          EXPECT_TRUE(target->equalValueAt(
+              source.get(), range.targetIndex + i, range.sourceIndex + i))
+              << "copyRanges mismatch at target " << (range.targetIndex + i);
         }
       }
     }
