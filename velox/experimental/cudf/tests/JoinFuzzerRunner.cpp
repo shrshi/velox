@@ -19,17 +19,17 @@
 /// Runs the standard JoinFuzzer with cuDF registered and CPU fallback
 /// enabled.  Operators that can run on GPU are routed there by the
 /// DriverAdapter; unsupported operators fall back to CPU transparently.
-/// Results are verified against DuckDB.
+/// Results are verified against DuckDB, or Presto if --presto_url is set.
 ///
 /// Usage:
 ///   ./velox_cudf_join_fuzzer --steps 100 --v=1
 
-#include "velox/exec/fuzzer/JoinFuzzer.h"
-#include "velox/experimental/cudf/tests/utils/CudfFuzzerUtil.h"
+#include "velox/experimental/cudf/tests/utils/CudfFuzzerSetup.h"
 
 #include "velox/common/file/FileSystems.h"
 #include "velox/common/memory/SharedArbitrator.h"
 #include "velox/exec/fuzzer/FuzzerUtil.h"
+#include "velox/exec/fuzzer/JoinFuzzer.h"
 #include "velox/exec/fuzzer/ReferenceQueryRunner.h"
 #include "velox/functions/prestosql/registration/RegistrationFunctions.h"
 #include "velox/parse/TypeResolver.h"
@@ -68,13 +68,11 @@ DECLARE_bool(enable_spill);
 using namespace facebook::velox;
 
 int main(int argc, char** argv) {
-  // cuDF hash join does not spill, so spilling runs repeat the non-spilling
-  // GPU runs. Disable them unless requested on the command line.
+  // cuDF hash join does not spill, so disable spilling unless requested on the
+  // command line (--help still shows default: true, currently: false).
   FLAGS_enable_spill = false;
   folly::Init init(&argc, &argv);
   exec::test::setupMemory(FLAGS_allocator_capacity, FLAGS_arbitrator_capacity);
-
-  cudf_velox::test::registerCudfAndCountOperators();
 
   std::shared_ptr<memory::MemoryPool> rootPool{
       memory::memoryManager()->addRootPool()};
@@ -96,7 +94,6 @@ int main(int argc, char** argv) {
     serializer::spark::UnsafeRowVectorSerde::registerNamedVectorSerde();
   }
 
+  cudf_velox::test::CudfFuzzerSetup cudfSetup;
   exec::joinFuzzer(initialSeed, std::move(referenceQueryRunner));
-
-  cudf_velox::test::logOperatorCountsAndUnregisterCudf();
 }
