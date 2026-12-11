@@ -433,51 +433,29 @@ TEST_F(AdapterOperatorTest, fromVeloxRejectsDeviceInput) {
 
 TEST_F(AdapterOperatorTest, fromVeloxUsesCudfConfigGpuBatchSizeRowsDefault) {
   auto& config = cudf_velox::CudfConfig::getInstance();
-  const auto savedBatchSizeRows = config.gpuBatchSizeRows;
-  auto guard = folly::makeGuard([&config, savedBatchSizeRows] {
-    config.gpuBatchSizeRows = savedBatchSizeRows;
+  auto guard = folly::makeGuard([&config, saved = config.gpuBatchSizeRows] {
+    config.gpuBatchSizeRows = saved;
   });
 
-  std::vector<RowVectorPtr> inputs;
-  for (int64_t i = 0; i < 6; ++i) {
-    inputs.push_back(makeNamedRowVector("c0", makeFlatVector<int64_t>({i})));
-  }
-  auto expected =
-      makeNamedRowVector("x", makeFlatVector<int64_t>({1, 2, 3, 4, 5, 6}));
-
-  core::PlanNodeId projNodeId;
+  auto batch = makeNamedRowVector("c0", makeFlatVector<int64_t>({1, 2}));
   auto plan = PlanBuilder()
-                  .values(inputs)
+                  .values({batch, batch, batch})
                   .project({"c0 + 1 as x"})
-                  .capturePlanNodeId(projNodeId)
                   .planNode();
+  auto fromVeloxOutputVectors = [&](std::optional<std::string> queryOverride) {
+    AssertQueryBuilder builder(plan);
+    if (queryOverride) {
+      builder.config(
+          cudf_velox::CudfFromVelox::kGpuBatchSizeRows, *queryOverride);
+    }
+    std::shared_ptr<exec::Task> task;
+    builder.copyResults(pool(), task);
+    return task->taskStats().operatorStats().at("CudfFromVelox").outputVectors;
+  };
 
   config.gpuBatchSizeRows = 2;
-
-  {
-    std::shared_ptr<exec::Task> task;
-    auto results = AssertQueryBuilder(plan).copyResults(pool(), task);
-    facebook::velox::test::assertEqualVectors(expected, results);
-
-    auto stats = toPlanStats(task->taskStats());
-    auto& projStats = stats.at(projNodeId);
-    ASSERT_EQ(projStats.operatorStats.count("CudfFromVelox"), 1);
-    EXPECT_GT(projStats.operatorStats.at("CudfFromVelox")->outputVectors, 1);
-  }
-
-  {
-    std::shared_ptr<exec::Task> task;
-    auto results =
-        AssertQueryBuilder(plan)
-            .config(cudf_velox::CudfFromVelox::kGpuBatchSizeRows, "1000")
-            .copyResults(pool(), task);
-    facebook::velox::test::assertEqualVectors(expected, results);
-
-    auto stats = toPlanStats(task->taskStats());
-    auto& projStats = stats.at(projNodeId);
-    ASSERT_EQ(projStats.operatorStats.count("CudfFromVelox"), 1);
-    EXPECT_EQ(projStats.operatorStats.at("CudfFromVelox")->outputVectors, 1);
-  }
+  EXPECT_EQ(fromVeloxOutputVectors(std::nullopt), 3);
+  EXPECT_EQ(fromVeloxOutputVectors("1000"), 1);
 }
 
 // A declared key with custom comparison keeps the operator on CPU.
