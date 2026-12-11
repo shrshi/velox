@@ -25,13 +25,13 @@
 /// Usage:
 ///   ./velox_cudf_topn_row_number_fuzzer --steps 100 --v=1
 
-#include "velox/exec/fuzzer/TopNRowNumberFuzzer.h"
-#include "velox/experimental/cudf/tests/utils/CudfFuzzerUtil.h"
+#include "velox/experimental/cudf/tests/utils/CudfFuzzerSetup.h"
 
 #include "velox/common/memory/SharedArbitrator.h"
 #include "velox/exec/fuzzer/DuckQueryRunner.h"
 #include "velox/exec/fuzzer/FuzzerUtil.h"
 #include "velox/exec/fuzzer/ReferenceQueryRunner.h"
+#include "velox/exec/fuzzer/TopNRowNumberFuzzer.h"
 #include "velox/functions/prestosql/registration/RegistrationFunctions.h"
 #include "velox/functions/prestosql/window/WindowFunctionsRegistration.h"
 #include "velox/parse/TypeResolver.h"
@@ -68,14 +68,14 @@ using namespace facebook::velox;
 
 int main(int argc, char** argv) {
   // cuDF TopNRowNumber and Window do not spill, so spilling runs repeat the
-  // non-spilling GPU runs. Disable them unless requested on the command line.
+  // non-spilling GPU runs. Disable them unless requested on the command line
+  // (--help still shows default: true, currently: false).
   FLAGS_enable_spill = false;
   folly::Init init(&argc, &argv);
   functions::prestosql::registerAllScalarFunctions();
   parse::registerTypeResolver();
   window::prestosql::registerAllWindowFunctions();
   exec::test::setupMemory(FLAGS_allocator_capacity, FLAGS_arbitrator_capacity);
-  cudf_velox::test::registerCudfAndCountOperators();
   std::shared_ptr<memory::MemoryPool> rootPool{
       memory::memoryManager()->addRootPool()};
   auto referenceQueryRunner = exec::test::setupReferenceQueryRunner(
@@ -84,6 +84,6 @@ int main(int argc, char** argv) {
       "topn_row_number_fuzzer",
       FLAGS_req_timeout_ms);
   const size_t initialSeed = FLAGS_seed == 0 ? std::time(nullptr) : FLAGS_seed;
+  cudf_velox::test::CudfFuzzerSetup cudfSetup;
   exec::topNRowNumberFuzzer(initialSeed, std::move(referenceQueryRunner));
-  cudf_velox::test::logOperatorCountsAndUnregisterCudf();
 }

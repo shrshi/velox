@@ -356,7 +356,7 @@ velox_add_cudf_test(
 
 # cuDF TopNRowNumber Fuzzer (CPU fallback enabled): unsupported operators fall
 # back to CPU.
-add_executable(velox_cudf_topn_row_number_fuzzer TopNRowNumberFuzzer.cpp)
+add_executable(velox_cudf_topn_row_number_fuzzer TopNRowNumberFuzzerRunner.cpp)
 set_target_properties(
   velox_cudf_topn_row_number_fuzzer
   PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CUDF_TESTS_OUTPUT_DIR}
@@ -367,7 +367,7 @@ target_link_libraries(
   velox_functions_prestosql
   velox_window
   velox_cudf_exec
-  velox_cudf_fuzzer_util
+  velox_cudf_fuzzer_setup
 )
 
 # Only built when VELOX_ENABLE_UCX_EXCHANGE is on; without it the ucx-exchange
