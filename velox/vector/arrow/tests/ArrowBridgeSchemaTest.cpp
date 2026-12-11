@@ -356,15 +356,103 @@ TEST_F(ArrowBridgeSchemaExportTest, constant) {
   testConstant(MAP(UNKNOWN(), REAL()), "+m");
   testConstant(ROW({TIMESTAMP(), DOUBLE()}), "+s");
   testConstant(ROW({UNKNOWN(), UNKNOWN()}), "+s");
+
+  // Flattened, a constant of a complex type is exported as its type.
+  for (const auto& type : std::vector<TypePtr>{
+           ARRAY(INTEGER()),
+           MAP(BOOLEAN(), REAL()),
+           ROW({BOOLEAN(), REAL()})}) {
+    ArrowSchema arrowSchema;
+    velox::exportToArrow(
+        BaseVector::wrapInConstant(
+            100, 3, BaseVector::create(type, 100, pool())),
+        arrowSchema,
+        ArrowOptions{.flattenConstant = true});
+    EXPECT_EQ(*type, *importFromArrow(arrowSchema));
+    arrowSchema.release(&arrowSchema);
+  }
+
+  // A vector that allocates nothing can have no pool.
+  auto row = std::make_shared<RowVector>(
+      nullptr,
+      ROW({BIGINT()}),
+      nullptr,
+      3,
+      std::vector<VectorPtr>{makeFlatVector<int64_t>({1, 2, 3})});
+  ArrowSchema arrowSchema;
+  velox::exportToArrow(
+      BaseVector::wrapInConstant(3, 0, row),
+      arrowSchema,
+      ArrowOptions{.flattenConstant = true});
+  EXPECT_EQ(*row->type(), *importFromArrow(arrowSchema));
+  arrowSchema.release(&arrowSchema);
+}
+
+TEST_F(ArrowBridgeSchemaExportTest, flattenedComplexSchema) {
+  // Unloaded LazyVector complex child under a flattened struct must not be
+  // loaded or downcast during schema export.
+  bool loaded = false;
+  auto lazyArray = std::make_shared<LazyVector>(
+      pool(),
+      ARRAY(BIGINT()),
+      3,
+      std::make_unique<SimpleVectorLoader>([&](RowSet) -> VectorPtr {
+        loaded = true;
+        return makeArrayVectorFromJson<int64_t>({"[1]", "[2]", "[3]"});
+      }));
+  auto rowWithLazy = makeRowVector({lazyArray});
+  {
+    ArrowSchema arrowSchema;
+    velox::exportToArrow(
+        wrapInDictionary(makeIndices({2, 0, 1}), rowWithLazy),
+        arrowSchema,
+        ArrowOptions{.flattenDictionary = true});
+    EXPECT_FALSE(loaded);
+    EXPECT_EQ(*rowWithLazy->type(), *importFromArrow(arrowSchema));
+    arrowSchema.release(&arrowSchema);
+  }
+  {
+    ArrowSchema arrowSchema;
+    velox::exportToArrow(
+        BaseVector::wrapInConstant(3, 0, rowWithLazy),
+        arrowSchema,
+        ArrowOptions{.flattenConstant = true});
+    EXPECT_FALSE(loaded);
+    EXPECT_EQ(*rowWithLazy->type(), *importFromArrow(arrowSchema));
+    arrowSchema.release(&arrowSchema);
+  }
+
+  // ConstantVector<UNKNOWN> child under a flattened struct exports cleanly.
+  auto rowWithUnknown =
+      makeRowVector({BaseVector::createNullConstant(UNKNOWN(), 3, pool())});
+  {
+    ArrowSchema arrowSchema;
+    velox::exportToArrow(
+        wrapInDictionary(makeIndices({0, 1, 2}), rowWithUnknown),
+        arrowSchema,
+        ArrowOptions{.flattenDictionary = true});
+    EXPECT_EQ(*rowWithUnknown->type(), *importFromArrow(arrowSchema));
+    arrowSchema.release(&arrowSchema);
+  }
+  {
+    ArrowSchema arrowSchema;
+    velox::exportToArrow(
+        BaseVector::wrapInConstant(3, 0, rowWithUnknown),
+        arrowSchema,
+        ArrowOptions{.flattenConstant = true});
+    EXPECT_EQ(*rowWithUnknown->type(), *importFromArrow(arrowSchema));
+    arrowSchema.release(&arrowSchema);
+  }
+
+  // Unsupported OPAQUE type throws cleanly during flattened schema export.
+  auto opaque = BaseVector::create(OPAQUE<int>(), 2, pool());
+  ArrowSchema arrowSchema;
   VELOX_ASSERT_THROW(
-      testConstant(ARRAY(INTEGER()), "+l", {false, true}),
-      "Flattening is only supported for scalar types.");
-  VELOX_ASSERT_THROW(
-      testConstant(MAP(BOOLEAN(), REAL()), "+m", {false, true}),
-      "Flattening is only supported for scalar types.");
-  VELOX_ASSERT_THROW(
-      testConstant(ROW({BOOLEAN(), REAL()}), "+s", {false, true}),
-      "Flattening is only supported for scalar types.");
+      velox::exportToArrow(
+          wrapInDictionary(makeIndices({0, 1}), opaque),
+          arrowSchema,
+          ArrowOptions{.flattenDictionary = true}),
+      "Unable to map type 'OPAQUE' to ArrowSchema.");
 }
 
 TEST_F(ArrowBridgeSchemaExportTest, dictionaryTimestampUtc) {

@@ -1138,6 +1138,20 @@ inline uint64_t BaseVector::byteSize<UnknownValue>(vector_size_t) {
 
 namespace detail {
 bool isLazyNotLoadedImpl(const BaseVector& vector);
+
+/// Returns the source rows referenced by 'rows' through 'toSourceRow',
+/// populating 'sourceRows' when 'toSourceRow' is non-null.
+const SelectivityVector& selectSourceRows(
+    vector_size_t sourceSize,
+    const SelectivityVector& rows,
+    const vector_size_t* toSourceRow,
+    SelectivityVector& sourceRows);
+
+/// Populates 'sourceRows' with the source rows referenced by 'ranges'.
+void selectSourceRows(
+    vector_size_t sourceSize,
+    const folly::Range<const BaseVector::CopyRange*>& ranges,
+    SelectivityVector& sourceRows);
 } // namespace detail
 
 /// Returns true if vector is a Lazy vector, possibly wrapped, that hasn't

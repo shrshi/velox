@@ -1601,9 +1601,6 @@ void exportFlattenedVector(
     memory::MemoryPool* pool,
     VeloxToArrowBridgeHolder& holder,
     const uint64_t* nulls) {
-  VELOX_CHECK(
-      vec.valueVector() == nullptr || vec.wrappedVector()->isFlatEncoding(),
-      "An unsupported nested encoding was found.");
   VELOX_CHECK(vec.isScalar(), "Flattening is only supported for scalar types.");
   VELOX_DYNAMIC_SCALAR_TYPE_DISPATCH(
       flattenAndExport,
@@ -1712,6 +1709,22 @@ void exportConstant(
   runEnds->release = releaseArrowArray;
 }
 
+// Whether 'vec' is a dictionary or constant of a complex type that 'options'
+// flatten. Such a vector is exported as a flat copy.
+bool isFlattenedComplex(const BaseVector& vec, const ArrowOptions& options) {
+  if (vec.type()->isPrimitiveType()) {
+    return false;
+  }
+  switch (vec.encoding()) {
+    case VectorEncoding::Simple::DICTIONARY:
+      return options.flattenDictionary;
+    case VectorEncoding::Simple::CONSTANT:
+      return options.flattenConstant;
+    default:
+      return false;
+  }
+}
+
 void exportToArrowImpl(
     const BaseVector& vec,
     const Selection& rows,
@@ -1719,6 +1732,39 @@ void exportToArrowImpl(
     ArrowArray& out,
     memory::MemoryPool* pool,
     const BufferPtr& parentNulls) {
+  if (isFlattenedComplex(vec, options)) {
+    // Copy the selected rows outside a null struct in selection order.
+    const auto* rawParentNulls =
+        parentNulls ? parentNulls->as<uint64_t>() : nullptr;
+    const auto count = rows.count();
+    auto flat = BaseVector::create(vec.type(), count, pool);
+    SelectivityVector rowsToCopy(count, false);
+    BufferPtr indices;
+    vector_size_t* rawIndices = nullptr;
+    if (rows.changed()) {
+      indices = allocateIndices(count, pool);
+      rawIndices = indices->asMutable<vector_size_t>();
+    }
+    vector_size_t outputRow = 0;
+    rows.apply([&](vector_size_t sourceRow) {
+      if (isNull(rawParentNulls, sourceRow)) {
+        flat->setNull(outputRow, true);
+      } else {
+        rowsToCopy.setValid(outputRow, true);
+        if (rawIndices) {
+          rawIndices[outputRow] = sourceRow;
+        }
+      }
+      ++outputRow;
+    });
+    rowsToCopy.updateBounds();
+    if (rowsToCopy.hasSelections()) {
+      flat->copy(vec.loadedVector(), rowsToCopy, rawIndices);
+    }
+    exportToArrowImpl(
+        *flat, Selection(flat->size()), options, out, pool, nullptr);
+    return;
+  }
   auto holder = std::make_unique<VeloxToArrowBridgeHolder>();
   out.buffers = holder->getArrowBuffers();
   out.length = rows.count();
@@ -1989,22 +2035,15 @@ TypePtr importFromArrowImpl(
       "Unable to convert '{}' ArrowSchema format type to Velox.", format);
 }
 
-} // namespace
-
-void exportToArrow(
-    const VectorPtr& vector,
-    ArrowArray& arrowArray,
-    memory::MemoryPool* pool,
-    const ArrowOptions& options) {
-  exportToArrowImpl(
-      *vector, Selection(vector->size()), options, arrowArray, pool);
-}
-
-void exportToArrow(
-    const VectorPtr& vec,
+void exportSchemaImpl(
+    const TypePtr& type,
+    const BaseVector* vec,
     ArrowSchema& arrowSchema,
     const ArrowOptions& options) {
-  auto& type = vec->type();
+  if (vec != nullptr && isFlattenedComplex(*vec, options)) {
+    // The exported data is flat throughout, so walk only the type.
+    vec = nullptr;
+  }
 
   arrowSchema.name = nullptr;
 
@@ -2024,7 +2063,7 @@ void exportToArrow(
     arrowSchema.metadata = bridgeHolder->metadataBuffer.data();
   };
 
-  if (vec->encoding() == VectorEncoding::Simple::DICTIONARY) {
+  if (vec != nullptr && vec->encoding() == VectorEncoding::Simple::DICTIONARY) {
     arrowSchema.n_children = 0;
     arrowSchema.children = nullptr;
     if (options.flattenDictionary) {
@@ -2044,7 +2083,7 @@ void exportToArrow(
       exportToArrow(vec->valueVector(), *arrowSchema.dictionary, options);
     }
   } else if (
-      vec->encoding() == VectorEncoding::Simple::CONSTANT &&
+      vec != nullptr && vec->encoding() == VectorEncoding::Simple::CONSTANT &&
       !options.flattenConstant) {
     // Arrow REE spec available in
     //  https://arrow.apache.org/docs/format/Columnar.html#run-end-encoded-layout
@@ -2068,7 +2107,7 @@ void exportToArrow(
         0, newArrowSchema("i", "run_ends"), arrowSchema);
     bridgeHolder->setChildAtIndex(1, std::move(valuesChild), arrowSchema);
   } else {
-    if (vec->encoding() == VectorEncoding::Simple::CONSTANT &&
+    if (vec != nullptr && vec->encoding() == VectorEncoding::Simple::CONSTANT &&
         options.flattenConstant) {
       VELOX_CHECK(
           vec->isScalar(), "Flattening is only supported for scalar types.");
@@ -2084,14 +2123,20 @@ void exportToArrow(
       // Need to wrap the key and value types in a struct type.
       VELOX_DCHECK_EQ(type->size(), 2);
       auto child = std::make_unique<ArrowSchema>();
-      auto& maps = *vec->asUnchecked<MapVector>();
-      auto rows = std::make_shared<RowVector>(
-          nullptr,
-          ROW({"key", "value"}, {type->childAt(0), type->childAt(1)}),
-          nullptr,
-          0,
-          std::vector<VectorPtr>{maps.mapKeys(), maps.mapValues()});
-      exportToArrow(rows, *child, options);
+      auto entryType =
+          ROW({"key", "value"}, {type->childAt(0), type->childAt(1)});
+      if (vec != nullptr) {
+        auto& maps = *vec->asUnchecked<MapVector>();
+        auto rows = std::make_shared<RowVector>(
+            nullptr,
+            entryType,
+            nullptr,
+            0,
+            std::vector<VectorPtr>{maps.mapKeys(), maps.mapValues()});
+        exportSchemaImpl(entryType, rows.get(), *child, options);
+      } else {
+        exportSchemaImpl(entryType, nullptr, *child, options);
+      }
       child->name = "entries";
       // Map data should be a non-nullable struct type.
       clearNullableFlag(child->flags);
@@ -2101,21 +2146,26 @@ void exportToArrow(
 
     } else if (type->kind() == TypeKind::ARRAY) {
       auto child = std::make_unique<ArrowSchema>();
-      auto& arrays = *vec->asUnchecked<ArrayVector>();
-      exportToArrow(arrays.elements(), *child, options);
+      const BaseVector* elements = vec != nullptr
+          ? vec->asUnchecked<ArrayVector>()->elements().get()
+          : nullptr;
+      exportSchemaImpl(type->childAt(0), elements, *child, options);
       // Name is required, and "item" is the default name used in arrow itself.
       child->name = "item";
       bridgeHolder->setChildAtIndex(0, std::move(child), arrowSchema);
 
     } else if (type->kind() == TypeKind::ROW) {
-      auto& rows = *vec->asUnchecked<RowVector>();
-      auto numChildren = rows.childrenSize();
+      const auto* rows =
+          vec != nullptr ? vec->asUnchecked<RowVector>() : nullptr;
+      const auto rowType = std::static_pointer_cast<const RowType>(type);
+      const auto numChildren =
+          rows != nullptr ? rows->childrenSize() : rowType->size();
       bridgeHolder->childrenRaw.resize(numChildren);
       bridgeHolder->childrenOwned.resize(numChildren);
 
       // Hold the shared_ptr so we can set the ArrowSchema.name pointer to its
       // internal `name` string.
-      bridgeHolder->rowType = std::static_pointer_cast<const RowType>(type);
+      bridgeHolder->rowType = rowType;
 
       arrowSchema.children = bridgeHolder->childrenRaw.data();
       arrowSchema.n_children = numChildren;
@@ -2135,7 +2185,9 @@ void exportToArrow(
         try {
           auto& currentSchema = bridgeHolder->childrenOwned[i];
           currentSchema = std::make_unique<ArrowSchema>();
-          exportToArrow(rows.childAt(i), *currentSchema, options);
+          const BaseVector* child =
+              rows != nullptr ? rows->childAt(i).get() : nullptr;
+          exportSchemaImpl(rowType->childAt(i), child, *currentSchema, options);
           currentSchema->name = bridgeHolder->rowType->nameOf(i).data();
           arrowSchema.children[i] = currentSchema.get();
         } catch (const VeloxException&) {
@@ -2158,6 +2210,24 @@ void exportToArrow(
   // Set release callback.
   arrowSchema.release = releaseArrowSchema;
   arrowSchema.private_data = bridgeHolder.release();
+}
+
+} // namespace
+
+void exportToArrow(
+    const VectorPtr& vector,
+    ArrowArray& arrowArray,
+    memory::MemoryPool* pool,
+    const ArrowOptions& options) {
+  exportToArrowImpl(
+      *vector, Selection(vector->size()), options, arrowArray, pool);
+}
+
+void exportToArrow(
+    const VectorPtr& vec,
+    ArrowSchema& arrowSchema,
+    const ArrowOptions& options) {
+  exportSchemaImpl(vec->type(), vec.get(), arrowSchema, options);
 }
 
 TypePtr importFromArrow(const ArrowSchema& arrowSchema) {

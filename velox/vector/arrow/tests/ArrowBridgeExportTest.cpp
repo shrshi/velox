@@ -21,6 +21,7 @@
 #include <gtest/gtest.h>
 
 #include "velox/common/base/Nulls.h"
+#include "velox/common/base/tests/GTestUtils.h"
 #include "velox/vector/BaseVector.h"
 #include "velox/vector/arrow/Bridge.h"
 #include "velox/vector/tests/utils/VectorTestBase.h"
@@ -1391,6 +1392,263 @@ TEST_F(ArrowBridgeExportTest, flattenedDictionaryIndicesUnderNullStruct) {
   EXPECT_EQ("c", field.GetView(0));
   EXPECT_EQ("b", field.GetView(2));
   EXPECT_EQ("a", field.GetView(4));
+}
+
+TEST_F(ArrowBridgeExportTest, flattenedNestedEncodings) {
+  // Dictionaries and constants over vectors other than flat scalars, alone and
+  // inside complex types. The dictionaries have nulls: a dictionary without
+  // nulls over a constant is a constant.
+  options_.flattenDictionary = true;
+  options_.flattenConstant = true;
+  auto dictionary = [&](const VectorPtr& base) {
+    return BaseVector::wrapInDictionary(
+        makeNulls(5, nullEvery(4)), makeIndices({3, 0, 0, 2, 1}), 5, base);
+  };
+  auto array =
+      makeArrayVectorFromJson<int64_t>({"[1, 2]", "null", "[]", "[3, null]"});
+  auto map = makeMapVectorFromJson<int32_t, int64_t>(
+      {"{1: 10}", "null", "{2: 20, 3: null}", "{}"});
+  auto flatMap = makeFlatMapVectorFromJson<int32_t, int64_t>(
+      {"{1: 10}", "null", "{2: 20, 3: null}", "{}"});
+  auto row = makeRowVector(
+      {makeFlatVector<int32_t>({1, 2, 3, 4}),
+       wrapInDictionary(
+           makeIndices({1, 1, 0, 0}),
+           makeFlatVector<std::string>({"a", "a string that is not inline"}))},
+      nullEvery(3));
+  auto unknownRow = makeRowVector({BaseVector::create(UNKNOWN(), 4, pool())});
+  auto dictionaryOfConstant = dictionary(makeConstant<int64_t>(7, 4));
+  auto dictionaryOfDictionaryOfConstant = dictionary(
+      BaseVector::wrapInDictionary(
+          makeNulls(4, nullEvery(3)),
+          makeIndices({1, 0, 1, 0}),
+          4,
+          makeConstant<int64_t>(7, 4)));
+  ASSERT_EQ(
+      VectorEncoding::Simple::CONSTANT,
+      dictionaryOfConstant->valueVector()->encoding());
+  ASSERT_EQ(
+      VectorEncoding::Simple::CONSTANT,
+      dictionaryOfDictionaryOfConstant->valueVector()
+          ->valueVector()
+          ->encoding());
+
+  for (const auto& vector : std::vector<VectorPtr>{
+           dictionaryOfConstant,
+           dictionaryOfDictionaryOfConstant,
+           dictionary(makeNullConstant(TypeKind::BIGINT, 4)),
+           dictionary(array),
+           dictionary(map),
+           dictionary(flatMap),
+           dictionary(row),
+           dictionary(wrapInDictionary(makeIndicesInReverse(4), array)),
+           dictionary(BaseVector::wrapInConstant(4, 2, row)),
+           dictionary(BaseVector::createNullConstant(row->type(), 4, pool())),
+           BaseVector::wrapInConstant(5, 0, array),
+           BaseVector::wrapInConstant(5, 2, map),
+           BaseVector::wrapInConstant(5, 2, flatMap),
+           BaseVector::wrapInConstant(5, 1, row),
+           BaseVector::createNullConstant(ARRAY(BIGINT()), 5, pool()),
+           makeArrayVector({0, 2}, dictionary(row)),
+           // Elements out of order and with a gap.
+           std::make_shared<ArrayVector>(
+               pool(),
+               ARRAY(row->type()),
+               nullptr,
+               2,
+               makeIndices({3, 0}),
+               makeIndices({2, 2}),
+               dictionary(row)),
+           makeRowVector({dictionary(array), dictionaryOfConstant}),
+           dictionary(unknownRow),
+           BaseVector::wrapInConstant(5, 1, unknownRow),
+       }) {
+    SCOPED_TRACE(vector->toString());
+    testRoundTrip(vector);
+  }
+}
+
+TEST_F(ArrowBridgeExportTest, flattenedComplexWithOneOptionSet) {
+  // A flattened dictionary or constant of a complex type is exported flat
+  // throughout, even if only one kind of encoding is flattened.
+  auto row = makeRowVector(
+      {makeConstant<int64_t>(7, 3),
+       wrapInDictionary(
+           makeIndices({2, 0, 1}), makeFlatVector<int32_t>({1, 2, 3}))});
+  auto assertFlatStructTypes = [&](const VectorPtr& vector) {
+    auto array = toArrow(vector, options_, pool());
+    ASSERT_OK(array->ValidateFull());
+    ASSERT_EQ(arrow::Type::STRUCT, array->type_id());
+    const auto& structArray = static_cast<const arrow::StructArray&>(*array);
+    EXPECT_EQ(arrow::Type::INT64, structArray.field(0)->type_id());
+    EXPECT_EQ(arrow::Type::INT32, structArray.field(1)->type_id());
+  };
+
+  auto dictRow = wrapInDictionary(makeIndices({2, 0, 1}), row);
+  options_.flattenDictionary = true;
+  testRoundTrip(dictRow);
+  assertFlatStructTypes(dictRow);
+
+  auto constRow = BaseVector::wrapInConstant(3, 1, row);
+  options_ = {};
+  options_.flattenConstant = true;
+  testRoundTrip(constRow);
+  assertFlatStructTypes(constRow);
+}
+
+TEST_F(ArrowBridgeExportTest, flattenedComplexOverlappingSelection) {
+  // Outer array has overlapping element ranges referencing the same element in
+  // a dictionary-encoded child so rows.count() > vec.size().
+  options_.flattenDictionary = true;
+
+  auto singleArray = makeArrayVectorFromJson<int64_t>({"[10, 20]"});
+  auto dictArray = wrapInDictionary(makeIndices({0}), singleArray);
+  auto overlappingArrays = std::make_shared<ArrayVector>(
+      pool(),
+      ARRAY(dictArray->type()),
+      nullptr,
+      2,
+      makeIndices({0, 0}),
+      makeIndices({1, 1}),
+      dictArray);
+  testRoundTrip(overlappingArrays);
+
+  auto singleRow = makeRowVector({makeFlatVector<int32_t>({42})});
+  auto dictRow = wrapInDictionary(makeIndices({0}), singleRow);
+  auto overlappingRows = std::make_shared<ArrayVector>(
+      pool(),
+      ARRAY(dictRow->type()),
+      nullptr,
+      3,
+      makeIndices({0, 0, 0}),
+      makeIndices({1, 1, 1}),
+      dictRow);
+  testRoundTrip(overlappingRows);
+}
+
+TEST_F(ArrowBridgeExportTest, flattenedComplexUnsupportedEncodings) {
+  options_.flattenDictionary = true;
+
+  auto opaque = BaseVector::create(OPAQUE<int>(), 2, pool());
+  auto dictOpaque = wrapInDictionary(makeIndices({1, 0}), opaque);
+  ArrowArray arrowArray;
+  VELOX_ASSERT_THROW(
+      velox::exportToArrow(dictOpaque, arrowArray, pool(), options_),
+      "Conversion of FlatVector of OPAQUE is not supported yet.");
+}
+
+TEST_F(ArrowBridgeExportTest, flattenedDictionaryOverLazyChild) {
+  // Flattening a dictionary over a struct whose child is a dictionary over an
+  // unloaded lazy vector (optionally nested).
+  options_.flattenDictionary = true;
+  for (bool nested : {false, true}) {
+    SCOPED_TRACE(fmt::format("nested: {}", nested));
+    auto lazy = makeLazyFlatVector<int64_t>(
+        3, [](vector_size_t row) { return (row + 1) * 10; });
+    auto childIndices = makeIndices({2, 1, 0});
+    VectorPtr childBase = lazy;
+    if (nested) {
+      childBase = wrapInDictionary(makeIndices({0, 1, 2}), lazy);
+    }
+    auto child = wrapInDictionary(childIndices, childBase);
+    auto row =
+        makeRowVector({child}, [](vector_size_t row) { return row == 1; });
+    auto vector = wrapInDictionary(makeIndices({0, 1, 2}), row);
+
+    auto array = toArrow(vector, options_, pool());
+    ASSERT_OK(array->ValidateFull());
+    const auto& structArray = static_cast<const arrow::StructArray&>(*array);
+    EXPECT_FALSE(structArray.IsNull(0));
+    EXPECT_TRUE(structArray.IsNull(1));
+    EXPECT_FALSE(structArray.IsNull(2));
+    const auto& values =
+        static_cast<const arrow::Int64Array&>(*structArray.field(0));
+    ASSERT_EQ(3, values.length());
+    EXPECT_EQ(30, values.Value(0));
+    EXPECT_TRUE(values.IsNull(1));
+    EXPECT_EQ(10, values.Value(2));
+  }
+
+  // Flattened Dictionary and null Constant over an unloaded LazyVector<ARRAY>.
+  auto makeLazyArray = [&]() {
+    auto arr = makeArrayVectorFromJson<int64_t>({"[1, 2]", "null", "[3]"});
+    return std::make_shared<LazyVector>(
+        pool(),
+        arr->type(),
+        arr->size(),
+        std::make_unique<SimpleVectorLoader>([arr](RowSet) { return arr; }));
+  };
+  auto dictLazyArray =
+      wrapInDictionary(makeIndices({2, 1, 0}), makeLazyArray());
+  testRoundTrip(dictLazyArray);
+
+  options_.flattenConstant = true;
+  auto constNullLazyArray = std::make_shared<ConstantVector<ComplexType>>(
+      pool(), 3, 1, makeLazyArray());
+  auto constArray = toArrow(constNullLazyArray, options_, pool());
+  ASSERT_OK(constArray->ValidateFull());
+  ASSERT_EQ(3, constArray->length());
+  for (int64_t i = 0; i < 3; ++i) {
+    EXPECT_TRUE(constArray->IsNull(i));
+  }
+}
+
+TEST_F(ArrowBridgeExportTest, flattenedDictionaryOverStructWithNulls) {
+  // The struct is null at row 1, where its child, a dictionary over a
+  // dictionary, has an index out of bounds. The dictionary over the struct
+  // points only to its other rows, so export must not read row 1 of the child.
+  auto childIndices = makeIndices({0, 1, 2, 0});
+  auto child = wrapInDictionary(
+      childIndices,
+      wrapInDictionary(
+          makeIndices({2, 1, 0}), makeFlatVector<int64_t>({10, 20, 30})));
+  auto row = makeRowVector({child}, [](vector_size_t row) { return row == 1; });
+  // Debug builds check the indices of the base of a dictionary when it is
+  // built.
+  auto vector = wrapInDictionary(makeIndices({0, 2, 3}), row);
+  childIndices->asMutable<vector_size_t>()[1] = 100'000'000;
+  options_.flattenDictionary = true;
+
+  auto array = toArrow(vector, options_, pool());
+  ASSERT_OK(array->ValidateFull());
+  const auto& values = static_cast<const arrow::Int64Array&>(
+      *static_cast<const arrow::StructArray&>(*array).field(0));
+  ASSERT_EQ(3, values.length());
+  EXPECT_EQ(0, values.null_count());
+  EXPECT_EQ(30, values.Value(0));
+  EXPECT_EQ(10, values.Value(1));
+  EXPECT_EQ(30, values.Value(2));
+}
+
+TEST_F(ArrowBridgeExportTest, flattenedComplexDictionaryUnderNullStruct) {
+  // As flattenedDictionaryIndicesUnderNullStruct, for a dictionary of arrays
+  // and a dictionary over it.
+  auto base = makeArrayVectorFromJson<int64_t>({"[1]", "[2, 3]", "[]"});
+  options_.flattenDictionary = true;
+  for (bool nested : {false, true}) {
+    SCOPED_TRACE(fmt::format("nested: {}", nested));
+    auto indices = makeIndices({2, 0, 1, 0, 0});
+    auto dictionary = wrapInDictionary(
+        indices,
+        nested ? wrapInDictionary(makeIndices({0, 1, 2}), base) : base);
+    indices->asMutable<vector_size_t>()[1] = 100'000'000;
+    indices->asMutable<vector_size_t>()[3] = -100'000'000;
+    auto vector = makeRowVector(
+        {dictionary}, [](vector_size_t row) { return row == 1 || row == 3; });
+
+    auto array = toArrow(vector, options_, pool());
+    ASSERT_OK(array->ValidateFull());
+    const auto& field = static_cast<const arrow::ListArray&>(
+        *static_cast<const arrow::StructArray&>(*array).field(0));
+    EXPECT_TRUE(field.IsNull(1));
+    EXPECT_TRUE(field.IsNull(3));
+    validateOffsets(field, {0, 0, 0, 2, 2, 3});
+    const auto& values = static_cast<const arrow::Int64Array&>(*field.values());
+    ASSERT_EQ(3, values.length());
+    EXPECT_EQ(2, values.Value(0));
+    EXPECT_EQ(3, values.Value(1));
+    EXPECT_EQ(1, values.Value(2));
+  }
 }
 
 TEST_F(ArrowBridgeExportTest, emptyDictionaryUnderNullStruct) {
