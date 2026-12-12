@@ -28,6 +28,7 @@
 #include "velox/common/memory/ByteStream.h"
 #include "velox/common/testutil/OptionalEmpty.h"
 #include "velox/common/testutil/PageBeforeGuard.h"
+#include "velox/common/testutil/RandomSeed.h"
 #include "velox/common/testutil/TestValue.h"
 #include "velox/serializers/PrestoSerializer.h"
 #include "velox/vector/BaseVector.h"
@@ -3516,15 +3517,20 @@ TEST_F(VectorTest, fuzzCopyAndCopyRanges) {
   options.allowFlatMapVector = true;
   options.allowLazyVector = false;
 
-  constexpr uint32_t kSeed = 42;
-  VectorFuzzer fuzzer(options, pool(), kSeed);
-  std::mt19937 rng(kSeed);
+  auto seed = common::testutil::getRandomSeed(42);
+  VectorFuzzer fuzzer(options, pool(), seed);
+  std::mt19937 rng(seed);
   auto otherPool = rootPool_->addLeafChild("fuzzCopyOtherPool");
 
-  constexpr int kNumIterations = 50;
+#ifndef NDEBUG
+  constexpr int kNumIterations = 20;
+#else
+  constexpr int kNumIterations = 100;
+#endif
   for (int iter = 0; iter < kNumIterations; ++iter) {
     auto type = fuzzer.randType();
-    SCOPED_TRACE(fmt::format("iter={} type={}", iter, type->toString()));
+    SCOPED_TRACE(
+        fmt::format("seed={} iter={} type={}", seed, iter, type->toString()));
     auto source = fuzzer.fuzz(type);
     source->validate();
 
