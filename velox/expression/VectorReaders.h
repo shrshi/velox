@@ -283,6 +283,34 @@ inline DecodedVector* decode(DecodedVector& decoder, const BaseVector& vector) {
   decoder.decode(vector);
   return &decoder;
 }
+
+inline DecodedVector* decodeRowChild(
+    DecodedVector& decoder,
+    const DecodedVector& outerDecoded,
+    const RowVector& parent,
+    const BaseVector& child) {
+  const auto* rawParentNulls = parent.rawNulls();
+  if (!outerDecoded.mayHaveNulls() && !rawParentNulls &&
+      outerDecoded.isIdentityMapping() && outerDecoded.size() >= child.size()) {
+    decoder.decode(child);
+    return &decoder;
+  }
+  SelectivityVector childRows(child.size(), false);
+  for (vector_size_t r = 0; r < outerDecoded.size(); ++r) {
+    if (outerDecoded.isNullAt(r)) {
+      continue;
+    }
+    const auto baseIdx = outerDecoded.index(r);
+    if (baseIdx < child.size() &&
+        (!rawParentNulls || !bits::isBitNull(rawParentNulls, baseIdx))) {
+      childRows.setValid(baseIdx, true);
+    }
+  }
+  childRows.updateBounds();
+  decoder.decode(child, childRows);
+  decoder.maskUnselectedRows(childRows);
+  return &decoder;
+}
 } // namespace detail
 
 template <typename K, typename V>
@@ -547,8 +575,8 @@ struct VectorReader<Row<T...>> {
   child_readers_t prepareChildReaders(
       const in_vector_t& vector,
       std::index_sequence<I...>) {
-    return {std::make_unique<VectorReader<FieldType<T>>>(
-        detail::decode(childrenDecoders_[I], *vector_.childAt(I)))...};
+    return {std::make_unique<VectorReader<FieldType<T>>>(detail::decodeRowChild(
+        childrenDecoders_[I], decoded_, vector, *vector.childAt(I)))...};
   }
 
   const DecodedVector& decoded_;
@@ -771,8 +799,8 @@ struct VectorReader<DynamicRow> {
         childrenDecoders_{vector_.childrenSize()} {
     for (int i = 0; i < vector_.childrenSize(); i++) {
       childReaders_.push_back(
-          std::make_unique<VectorReader<Any>>(
-              detail::decode(childrenDecoders_[i], *vector_.childAt(i))));
+          std::make_unique<VectorReader<Any>>(detail::decodeRowChild(
+              childrenDecoders_[i], decoded_, vector_, *vector_.childAt(i))));
     }
   }
 

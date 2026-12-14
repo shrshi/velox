@@ -374,11 +374,21 @@ class ConstantVector final : public SimpleVector<T> {
       options.callback(*this);
     }
     if (valueVector_ != nullptr) {
+      const auto baseSize = valueVector_->size();
       if (!isNull_) {
-        VELOX_CHECK_LT(index_, valueVector_->size());
+        VELOX_CHECK_LT(index_, baseSize);
       }
       auto baseOptions = options;
-      baseOptions.parentNulls = nullptr;
+      std::vector<uint64_t> referencedBaseNulls;
+      if (baseSize > 0) {
+        referencedBaseNulls.assign(bits::nwords(baseSize), bits::kNull64);
+        if (!isNull_) {
+          bits::setNull(referencedBaseNulls.data(), index_, false);
+        }
+        baseOptions.parentNulls = referencedBaseNulls.data();
+      } else {
+        baseOptions.parentNulls = nullptr;
+      }
       valueVector_->validate(baseOptions);
     }
   }

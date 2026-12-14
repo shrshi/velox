@@ -483,8 +483,18 @@ VectorPtr BaseVector::createEmptyLikeInternal(
     vector_size_t size,
     memory::MemoryPool* pool) {
   VELOX_CHECK_NOT_NULL(source);
-  auto* wrapped = source->wrappedVector();
   const auto& type = source->type();
+  const BaseVector* current = source;
+  while (current->encoding() == VectorEncoding::Simple::DICTIONARY ||
+         (current->encoding() == VectorEncoding::Simple::CONSTANT &&
+          current->valueVector() != nullptr)) {
+    current = current->valueVector().get();
+  }
+  if (current->encoding() == VectorEncoding::Simple::CONSTANT ||
+      (current->isLazy() && !current->asUnchecked<LazyVector>()->isLoaded())) {
+    return BaseVector::create(type, size, pool);
+  }
+  auto* wrapped = current->wrappedVector();
   if (wrapped->encoding() == VectorEncoding::Simple::CONSTANT) {
     return BaseVector::create(type, size, pool);
   }

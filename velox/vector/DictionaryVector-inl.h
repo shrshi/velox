@@ -196,6 +196,11 @@ void DictionaryVector<T>::validate(const VectorValidateOptions& options) const {
   auto indicesByteSize =
       BaseVector::byteSize<vector_size_t>(BaseVector::length_);
   VELOX_CHECK_GE(indices_->size(), indicesByteSize);
+  std::vector<uint64_t> referencedBaseNulls;
+  const auto baseSize = dictionaryValues_->size();
+  if (baseSize > 0) {
+    referencedBaseNulls.assign(bits::nwords(baseSize), bits::kNull64);
+  }
   for (auto i = 0; i < BaseVector::length_; ++i) {
     const bool isNull =
         (BaseVector::rawNulls_ && bits::isBitNull(BaseVector::rawNulls_, i)) ||
@@ -212,12 +217,13 @@ void DictionaryVector<T>::validate(const VectorValidateOptions& options) const {
         i);
     VELOX_CHECK_LT(
         rawIndices_[i],
-        dictionaryValues_->size(),
+        baseSize,
         "Dictionary index must be less than base vector's size. Index: {}.",
         i);
+    bits::setNull(referencedBaseNulls.data(), rawIndices_[i], false);
   }
   auto baseOptions = options;
-  baseOptions.parentNulls = nullptr;
+  baseOptions.parentNulls = baseSize > 0 ? referencedBaseNulls.data() : nullptr;
   dictionaryValues_->validate(baseOptions);
 }
 

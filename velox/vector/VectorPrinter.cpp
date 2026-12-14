@@ -243,17 +243,16 @@ class RowVectorPrinter : public VectorPrinterBase {
       : VectorPrinterBase(vector, rows) {
     auto* rowVector = decoded_.base()->as<RowVector>();
     SelectivityVector childRows(rowVector->size(), false);
+    auto markChildRow = [&](vector_size_t row) {
+      if (!decoded_.isNullAt(row)) {
+        childRows.setValid(decoded_.index(row), true);
+      }
+    };
     if (rows != nullptr) {
-      rows->applyToSelected([&](vector_size_t row) {
-        if (!decoded_.isNullAt(row)) {
-          childRows.setValid(decoded_.index(row), true);
-        }
-      });
+      rows->applyToSelected(markChildRow);
     } else {
       for (vector_size_t row = 0; row < vector.size(); ++row) {
-        if (!decoded_.isNullAt(row)) {
-          childRows.setValid(decoded_.index(row), true);
-        }
+        markChildRow(row);
       }
     }
     childRows.updateBounds();

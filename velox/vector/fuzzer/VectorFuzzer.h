@@ -471,13 +471,6 @@ class VectorFuzzer {
   // flat.
   VectorPtr fuzzComplex(const TypePtr& type, vector_size_t size);
 
-  // Writes out-of-range indices and offsets/sizes into children of a RowVector
-  // at positions marked null by 'rawNulls'.
-  void fuzzDataBehindRowNulls(
-      const std::vector<VectorPtr>& children,
-      const uint64_t* rawNulls,
-      vector_size_t size);
-
   // When 'rawNullsForGarbage' is non-null, null rows get out-of-range
   // offsets/sizes instead of consuming elements.
   void fuzzOffsetsAndSizes(

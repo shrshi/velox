@@ -559,61 +559,52 @@ TEST_F(VectorFuzzerTest, fuzzDataBehindNulls) {
     EXPECT_TRUE(sawNull);
   }
 
-  // RowVectors: at null rows of a RowVector, dictionary children carry
-  // out-of-range indices and array/map children carry out-of-range
-  // offsets/sizes, while validate() (which propagates parent nulls) still
-  // passes.
+  // RowVectors: at null rows, dictionary/array/map/nested-row children carry
+  // out-of-range indices and offsets, while validate() still passes.
   {
     VectorFuzzer::Options opts;
     opts.nullRatio = 0.5;
     opts.dictionaryHasNulls = false;
     VectorFuzzer fuzzer(opts, pool());
 
-    auto dictChild =
-        fuzzer.fuzzDictionary(fuzzer.fuzzFlat(BIGINT(), kSize), kSize);
-    auto arrChild = fuzzer.fuzzArray(fuzzer.fuzzFlat(BIGINT(), kSize), kSize);
-    auto mapChild = fuzzer.fuzzMap(
-        fuzzer.fuzzFlatNotNull(INTEGER(), kSize),
-        fuzzer.fuzzFlat(BIGINT(), kSize),
-        kSize);
-    auto nestedRowChild = fuzzer.fuzzRow(
-        {fuzzer.fuzzDictionary(fuzzer.fuzzFlat(BIGINT(), kSize), kSize)},
-        kSize);
-    // ConstantVector child whose complex base is larger than kSize must clear
-    // parentNulls before validating its base vector.
-    auto largeArrayBase =
-        fuzzer.fuzzArray(fuzzer.fuzzFlat(BIGINT(), kSize * 4), kSize * 4);
-    auto constChild = BaseVector::wrapInConstant(kSize, 0, largeArrayBase);
     auto row = fuzzer.fuzzRow(
-        {dictChild, arrChild, mapChild, nestedRowChild, constChild}, kSize);
+        {fuzzer.fuzzDictionary(fuzzer.fuzzFlat(BIGINT(), kSize), kSize),
+         fuzzer.fuzzArray(fuzzer.fuzzFlat(BIGINT(), kSize), kSize),
+         fuzzer.fuzzMap(
+             fuzzer.fuzzFlatNotNull(INTEGER(), kSize),
+             fuzzer.fuzzFlat(BIGINT(), kSize),
+             kSize),
+         fuzzer.fuzzRow(
+             {fuzzer.fuzzDictionary(fuzzer.fuzzFlat(BIGINT(), kSize), kSize)},
+             kSize),
+         BaseVector::wrapInConstant(
+             kSize,
+             0,
+             fuzzer.fuzzArray(
+                 fuzzer.fuzzFlat(BIGINT(), kSize * 4), kSize * 4))},
+        kSize);
     ASSERT_NO_THROW(row->validate({}));
+    ASSERT_NO_THROW(row->slice(1, kSize - 1)->validate({}));
     ASSERT_NO_THROW(fuzzer.fuzzDictionary(row, kSize)->validate({}));
 
-    const uint64_t* rawNulls = row->rawNulls();
-    ASSERT_TRUE(rawNulls != nullptr);
     const auto* rawIndices = row->childAt(0)->wrapInfo()->as<vector_size_t>();
     const auto* arr = row->childAt(1)->as<ArrayVector>();
-    const auto elemBound = arr->elements()->size();
     const auto* map = row->childAt(2)->as<MapVector>();
+    const auto* nestedIndices = row->childAt(3)
+                                    ->as<RowVector>()
+                                    ->childAt(0)
+                                    ->wrapInfo()
+                                    ->as<vector_size_t>();
     const auto mapBound =
         std::min(map->mapKeys()->size(), map->mapValues()->size());
-    const auto* nestedRow = row->childAt(3)->as<RowVector>();
-    const auto* nestedIndices =
-        nestedRow->childAt(0)->wrapInfo()->as<vector_size_t>();
     bool sawNull = false;
     for (vector_size_t i = 0; i < kSize; ++i) {
-      if (bits::isBitNull(rawNulls, i)) {
+      if (row->isNullAt(i)) {
         sawNull = true;
-        EXPECT_GE(rawIndices[i], kSize)
-            << "null struct row " << i << " should have out-of-range index";
-        EXPECT_GT(arr->offsetAt(i), elemBound)
-            << "null struct row " << i << " should have out-of-range offset";
-        EXPECT_GT(map->offsetAt(i), mapBound)
-            << "null struct row " << i
-            << " should have out-of-range map offset";
-        EXPECT_GE(nestedIndices[i], kSize)
-            << "null struct row " << i
-            << " should have out-of-range nested index";
+        EXPECT_GE(rawIndices[i], kSize);
+        EXPECT_GT(arr->offsetAt(i), arr->elements()->size());
+        EXPECT_GT(map->offsetAt(i), mapBound);
+        EXPECT_GE(nestedIndices[i], kSize);
       }
     }
     EXPECT_TRUE(sawNull);

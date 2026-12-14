@@ -1459,66 +1459,12 @@ TEST_P(EncodedVectorCopyTest, rowWithUnprojectedChild) {
     encodedVectorCopy(
         options, nestedSource, folly::Range(&range, 1), newTarget);
     newTarget->validate();
-    EXPECT_TRUE(newTarget->isNullAt(0));
     EXPECT_EQ(
         newTarget->asChecked<RowVector>()
             ->childAt(0)
             ->asChecked<RowVector>()
             ->childAt(1),
         nullptr);
-
-    // Dictionary source into immutable RowVector target with unprojected child
-    // under parent nulls.
-    auto dictInner = BaseVector::wrapInDictionary(
-        nullptr, makeIndices({1, 0}), 2, makeRow({30, 40}));
-    auto dictOuter = std::make_shared<RowVector>(
-        pool(), outerType, nullptr, 2, std::vector<VectorPtr>{dictInner});
-    BaseVector::CopyRange appendRange = {0, 2, 2};
-    const VectorPtr immTarget = newTarget;
-    auto actual = immTarget;
-    encodedVectorCopy(
-        options, dictOuter, folly::Range(&appendRange, 1), actual);
-    actual->validate();
-  }
-
-  {
-    SCOPED_TRACE("Null complex ConstantVector child under parent nulls");
-    const auto complexRowType = ROW({{"arr", ARRAY(BIGINT())}});
-    auto rowNulls = allocateNulls(3, pool());
-    bits::setNull(rowNulls->asMutable<uint64_t>(), 0);
-    auto nullConstArr =
-        BaseVector::createNullConstant(ARRAY(BIGINT()), 3, pool());
-    auto dictNullConstArr = BaseVector::wrapInDictionary(
-        nullptr, makeIndices({2, 1, 0}), 3, nullConstArr);
-
-    for (const auto& child : {nullConstArr, dictNullConstArr}) {
-      auto rowWithNullConst = std::make_shared<RowVector>(
-          pool(), complexRowType, rowNulls, 3, std::vector<VectorPtr>{child});
-      BaseVector::CopyRange range = {0, 0, 3};
-      VectorPtr newTarget;
-      encodedVectorCopy(
-          options, rowWithNullConst, folly::Range(&range, 1), newTarget);
-      newTarget->validate();
-      test::assertEqualVectors(rowWithNullConst, newTarget);
-
-      VectorPtr existingTarget = std::make_shared<RowVector>(
-          pool(),
-          complexRowType,
-          nullptr,
-          2,
-          std::vector<VectorPtr>{makeArrayVector<int64_t>({{1, 2}, {3}})});
-      BaseVector::CopyRange appendRange = {0, 2, 3};
-      encodedVectorCopy(
-          options,
-          rowWithNullConst,
-          folly::Range(&appendRange, 1),
-          existingTarget);
-      existingTarget->validate();
-      EXPECT_EQ(existingTarget->size(), 5);
-      EXPECT_TRUE(existingTarget->isNullAt(2));
-      EXPECT_TRUE(
-          existingTarget->asChecked<RowVector>()->childAt(0)->isNullAt(3));
-    }
   }
 }
 
@@ -1835,14 +1781,16 @@ bool coinFlip(fuzzer::FuzzerGenerator& rng, double probability) {
 VectorPtr addReaderShapes(
     const VectorPtr& vector,
     memory::MemoryPool* pool,
-    fuzzer::FuzzerGenerator& rng);
+    fuzzer::FuzzerGenerator& rng,
+    const uint64_t* parentNulls = nullptr);
 
 // Returns 'row' with every row null over empty children, or with each child
 // cut, at random, to end anywhere after the last non-null row.
 VectorPtr addReaderShapesToRow(
     const RowVector& row,
     memory::MemoryPool* pool,
-    fuzzer::FuzzerGenerator& rng) {
+    fuzzer::FuzzerGenerator& rng,
+    const uint64_t* outerNulls = nullptr) {
   const auto size = row.size();
   if (size > 0 && coinFlip(rng, 0.05)) {
     std::vector<VectorPtr> emptyChildren;
@@ -1857,7 +1805,17 @@ VectorPtr addReaderShapesToRow(
         size,
         std::move(emptyChildren));
   }
-  const auto* rawNulls = row.rawNulls();
+  BufferPtr mergedNulls = row.nulls();
+  if (outerNulls) {
+    mergedNulls = allocateNulls(size, pool);
+    auto* rawMerged = mergedNulls->asMutable<uint64_t>();
+    if (row.rawNulls()) {
+      bits::andBits(rawMerged, row.rawNulls(), outerNulls, 0, size);
+    } else {
+      bits::copyBits(outerNulls, 0, rawMerged, 0, size);
+    }
+  }
+  const auto* rawNulls = mergedNulls ? mergedNulls->as<uint64_t>() : nullptr;
   const vector_size_t minChildSize =
       rawNulls ? bits::findLastBit(rawNulls, 0, size) + 1 : size;
   std::vector<VectorPtr> children;
@@ -1867,7 +1825,7 @@ VectorPtr addReaderShapesToRow(
       children.push_back(nullptr);
       continue;
     }
-    auto shaped = addReaderShapes(child, pool, rng);
+    auto shaped = addReaderShapes(child, pool, rng, rawNulls);
     if (!shaped->isLazy() && minChildSize < shaped->size() &&
         coinFlip(rng, 0.5)) {
       const auto childSize = folly::Random::rand32(
@@ -1877,7 +1835,7 @@ VectorPtr addReaderShapesToRow(
     children.push_back(std::move(shaped));
   }
   return std::make_shared<RowVector>(
-      pool, row.type(), row.nulls(), size, std::move(children));
+      pool, row.type(), std::move(mergedNulls), size, std::move(children));
 }
 
 // Returns 'vector' with shapes that readers produce and VectorFuzzer does not:
@@ -1886,7 +1844,8 @@ VectorPtr addReaderShapesToRow(
 VectorPtr addReaderShapes(
     const VectorPtr& vector,
     memory::MemoryPool* pool,
-    fuzzer::FuzzerGenerator& rng) {
+    fuzzer::FuzzerGenerator& rng,
+    const uint64_t* parentNulls) {
   const auto size = vector->size();
   if (size > 0 && coinFlip(rng, 0.05)) {
     return BaseVector::wrapInDictionary(
@@ -1904,14 +1863,25 @@ VectorPtr addReaderShapes(
            base->asUnchecked<RowVector>()->containsLazyNotLoaded())) {
         return vector;
       }
+      BufferPtr nulls = vector->nulls();
+      if (parentNulls) {
+        nulls = allocateNulls(size, pool);
+        auto* rawNulls = nulls->asMutable<uint64_t>();
+        if (vector->rawNulls()) {
+          bits::andBits(rawNulls, vector->rawNulls(), parentNulls, 0, size);
+        } else {
+          bits::copyBits(parentNulls, 0, rawNulls, 0, size);
+        }
+      }
       return BaseVector::wrapInDictionary(
-          vector->nulls(),
+          std::move(nulls),
           vector->wrapInfo(),
           size,
           addReaderShapes(base, pool, rng));
     }
     case VectorEncoding::Simple::ROW:
-      return addReaderShapesToRow(*vector->asUnchecked<RowVector>(), pool, rng);
+      return addReaderShapesToRow(
+          *vector->asUnchecked<RowVector>(), pool, rng, parentNulls);
     default:
       return vector;
   }

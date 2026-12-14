@@ -156,6 +156,42 @@ VectorPtr DecodedVector::decodeAndGetBase(
   return sharedBase;
 }
 
+void DecodedVector::maskUnselectedRows(const SelectivityVector& rows) {
+  if (size_ == 0 || (rows.isAllSelected() && rows.end() >= size_)) {
+    return;
+  }
+  nulls(&rows);
+  if (isConstantMapping_) {
+    if (isNullAt(0)) {
+      return;
+    }
+    fillInIndices();
+    isConstantMapping_ = false;
+  }
+  const auto numWords = bits::nwords(size_);
+  if (copiedNulls_.empty() || nulls_ != copiedNulls_.data() ||
+      copiedNulls_.size() < static_cast<size_t>(numWords)) {
+    std::vector<uint64_t> newNulls(numWords, bits::kNull64);
+    const auto limit = std::min(size_, rows.end());
+    for (vector_size_t i = 0; i < limit; ++i) {
+      if (rows.isValid(i) && !isNullAt(i)) {
+        bits::setNull(newNulls.data(), i, false);
+      }
+    }
+    copiedNulls_ = std::move(newNulls);
+  } else {
+    for (vector_size_t i = 0; i < size_; ++i) {
+      if (i >= rows.end() || !rows.isValid(i)) {
+        bits::setNull(copiedNulls_.data(), i);
+      }
+    }
+  }
+  nulls_ = copiedNulls_.data();
+  allNulls_ = nulls_;
+  hasExtraNulls_ = true;
+  mayHaveNulls_ = true;
+}
+
 void DecodedVector::makeIndices(
     const BaseVector& vector,
     const SelectivityVector* rows,

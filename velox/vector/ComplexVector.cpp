@@ -152,6 +152,106 @@ void RowVector::copy(
   copy(source, rows, toSourceRow);
 }
 
+namespace {
+
+void ensureChildWritable(
+    const SelectivityVector& rows,
+    const TypePtr& type,
+    memory::MemoryPool* pool,
+    const uint64_t* parentNulls,
+    vector_size_t parentSize,
+    VectorPtr& child) {
+  if (!parentNulls || !child || BaseVector::isVectorWritable(child)) {
+    BaseVector::ensureWritable(rows, type, pool, child);
+    return;
+  }
+  const auto totalSize = std::max(rows.end(), child->size());
+  SelectivityVector writableRows(totalSize, false);
+  if (rows.hasSelections()) {
+    rows.applyToSelected([&](auto r) { writableRows.setValid(r, true); });
+  }
+  const auto nullLimit = std::min(parentSize, totalSize);
+  bits::forEachUnsetBit(parentNulls, 0, nullLimit, [&](auto r) {
+    writableRows.setValid(r, true);
+  });
+  if (totalSize > parentSize) {
+    writableRows.setValidRange(parentSize, totalSize, true);
+  }
+  writableRows.updateBounds();
+  BaseVector::ensureWritable(writableRows, type, pool, child);
+}
+
+VectorPtr sliceChildWithParentNulls(
+    const VectorPtr& child,
+    vector_size_t offset,
+    vector_size_t length,
+    const uint64_t* parentNulls,
+    memory::MemoryPool* pool) {
+  if (!parentNulls || length == 0) {
+    return child->slice(offset, length);
+  }
+  if (child->isLazy() && child->asUnchecked<LazyVector>()->isLoaded()) {
+    return sliceChildWithParentNulls(
+        child->asUnchecked<LazyVector>()->loadedVectorShared(),
+        offset,
+        length,
+        parentNulls,
+        pool);
+  }
+  if (child->encoding() == VectorEncoding::Simple::DICTIONARY) {
+    auto combinedNulls = allocateNulls(length, pool);
+    auto* rawCombined = combinedNulls->asMutable<uint64_t>();
+    bits::copyBits(parentNulls, 0, rawCombined, 0, length);
+    if (auto* rawChildNulls = child->rawNulls()) {
+      for (vector_size_t i = 0; i < length; ++i) {
+        if (bits::isBitNull(rawChildNulls, offset + i)) {
+          bits::setNull(rawCombined, i);
+        }
+      }
+    }
+    auto slicedIndices = child->wrapInfo()
+        ? Buffer::slice<vector_size_t>(child->wrapInfo(), offset, length, pool)
+        : nullptr;
+    return BaseVector::wrapInDictionary(
+        std::move(combinedNulls),
+        std::move(slicedIndices),
+        length,
+        child->valueVector());
+  }
+  if (child->encoding() == VectorEncoding::Simple::ROW) {
+    auto* row = child->asUnchecked<RowVector>();
+    auto combinedNulls = allocateNulls(length, pool);
+    auto* rawCombined = combinedNulls->asMutable<uint64_t>();
+    bits::copyBits(parentNulls, 0, rawCombined, 0, length);
+    if (auto* rawRowNulls = row->rawNulls()) {
+      for (vector_size_t i = 0; i < length; ++i) {
+        if (bits::isBitNull(rawRowNulls, offset + i)) {
+          bits::setNull(rawCombined, i);
+        }
+      }
+    }
+    std::vector<VectorPtr> children(row->childrenSize());
+    for (size_t i = 0; i < children.size(); ++i) {
+      if (const auto& grandChild = row->childAt(i)) {
+        const auto gcSize = grandChild->size();
+        const auto gcOffset = std::min(offset, gcSize);
+        const auto gcLength = std::min(length, gcSize - gcOffset);
+        children[i] = sliceChildWithParentNulls(
+            grandChild, gcOffset, gcLength, rawCombined, pool);
+      }
+    }
+    return std::make_shared<RowVector>(
+        pool,
+        row->type(),
+        std::move(combinedNulls),
+        length,
+        std::move(children));
+  }
+  return child->slice(offset, length);
+}
+
+} // namespace
+
 void RowVector::copy(
     const BaseVector* source,
     const SelectivityVector& rows,
@@ -170,84 +270,69 @@ void RowVector::copy(
     VELOX_CHECK_GE(source->size(), rows.end());
   }
 
-  bool sourceMayHaveNulls = false;
-  if (source->encoding() == VectorEncoding::Simple::ROW) {
-    auto rowSource = source->asUnchecked<RowVector>();
-    sourceMayHaveNulls = rowSource->mayHaveNulls();
-    if (sourceMayHaveNulls) {
-      auto* rawNulls = rowSource->rawNulls();
-      rows.applyToSelected([&](auto row) {
-        auto idx = toSourceRow ? toSourceRow[row] : row;
-        VELOX_DCHECK_GT(source->size(), idx);
-        if (bits::isBitNull(rawNulls, idx)) {
-          nonNullRows.setValid(row, false);
-        }
-      });
-      nonNullRows.updateBounds();
-    }
-
-    if (nonNullRows.hasSelections()) {
-      for (auto i = 0; i < childrenSize_; ++i) {
-        if (rowSource->childAt(i)) {
-          BaseVector::ensureWritable(
-              rows, type()->asRow().childAt(i), pool(), children_[i]);
-          children_[i]->copy(
-              rowSource->childAt(i)->loadedVector(), nonNullRows, toSourceRow);
-        } else {
-          children_[i].reset();
-        }
-      }
-    }
+  const RowVector* rowSource = nullptr;
+  DecodedVector decodedSource;
+  const bool isFlatRow = source->encoding() == VectorEncoding::Simple::ROW;
+  if (isFlatRow) {
+    rowSource = source->asUnchecked<RowVector>();
   } else {
     SelectivityVector sourceRows;
     const auto& rowsToDecode =
         selectSourceRows(source->size(), rows, toSourceRow, sourceRows);
-    DecodedVector decodedSource(*source, rowsToDecode);
+    decodedSource.decode(*source, rowsToDecode);
     if (decodedSource.isIdentityMapping()) {
       VELOX_CHECK_EQ(
           decodedSource.base()->encoding(), VectorEncoding::Simple::ROW);
       copy(decodedSource.base(), rows, toSourceRow);
       return;
     }
+    rowSource = decodedSource.base()->as<RowVector>();
+  }
 
-    sourceMayHaveNulls = decodedSource.mayHaveNulls();
-    if (sourceMayHaveNulls) {
-      rows.applyToSelected([&](auto row) {
-        auto idx = toSourceRow ? toSourceRow[row] : row;
-        VELOX_DCHECK_GT(source->size(), idx);
-        if (decodedSource.isNullAt(idx)) {
-          nonNullRows.setValid(row, false);
-        }
-      });
-      nonNullRows.updateBounds();
-    }
+  const bool sourceMayHaveNulls =
+      isFlatRow ? rowSource->mayHaveNulls() : decodedSource.mayHaveNulls();
+  if (sourceMayHaveNulls) {
+    rows.applyToSelected([&](auto row) {
+      auto idx = toSourceRow ? toSourceRow[row] : row;
+      VELOX_DCHECK_GT(source->size(), idx);
+      if (isFlatRow ? rowSource->isNullAt(idx) : decodedSource.isNullAt(idx)) {
+        nonNullRows.setValid(row, false);
+      }
+    });
+    nonNullRows.updateBounds();
+  }
 
-    if (nonNullRows.hasSelections()) {
-      // Copy baseSource[indices[toSource[row]]] into row.
-      auto indices = decodedSource.indices();
-      BufferPtr mappedIndices;
-      vector_size_t* rawMappedIndices = nullptr;
+  if (nonNullRows.hasSelections()) {
+    BufferPtr mappedIndices;
+    const vector_size_t* childToSourceRow = toSourceRow;
+    if (!isFlatRow) {
+      auto* indices = decodedSource.indices();
       if (toSourceRow) {
         mappedIndices =
             AlignedBuffer::allocate<vector_size_t>(rows.end(), pool_);
-        rawMappedIndices = mappedIndices->asMutable<vector_size_t>();
-        nonNullRows.applyToSelected([&](auto row) {
-          rawMappedIndices[row] = indices[toSourceRow[row]];
-        });
+        auto* rawMapped = mappedIndices->asMutable<vector_size_t>();
+        nonNullRows.applyToSelected(
+            [&](auto row) { rawMapped[row] = indices[toSourceRow[row]]; });
+        childToSourceRow = rawMapped;
+      } else {
+        childToSourceRow = indices;
       }
-
-      auto baseSource = decodedSource.base()->as<RowVector>();
-      for (auto i = 0; i < childrenSize_; ++i) {
-        if (baseSource->childAt(i)) {
-          BaseVector::ensureWritable(
-              rows, type()->asRow().childAt(i), pool(), children_[i]);
-          children_[i]->copy(
-              baseSource->childAt(i)->loadedVector(),
-              nonNullRows,
-              rawMappedIndices ? rawMappedIndices : indices);
-        } else {
-          children_[i].reset();
-        }
+    }
+    for (auto i = 0; i < childrenSize_; ++i) {
+      if (rowSource->childAt(i)) {
+        ensureChildWritable(
+            rows,
+            type()->asRow().childAt(i),
+            pool(),
+            rawNulls_,
+            size(),
+            children_[i]);
+        children_[i]->copy(
+            rowSource->childAt(i)->loadedVector(),
+            nonNullRows,
+            childToSourceRow);
+      } else {
+        children_[i].reset();
       }
     }
   }
@@ -331,8 +416,13 @@ void RowVector::copyRanges(
         });
     rows.updateBounds();
     for (auto i = 0; i < children_.size(); ++i) {
-      BaseVector::ensureWritable(
-          rows, type()->asRow().childAt(i), pool(), children_[i]);
+      ensureChildWritable(
+          rows,
+          type()->asRow().childAt(i),
+          pool(),
+          rawNulls_,
+          size(),
+          children_[i]);
     }
   };
 
@@ -450,8 +540,13 @@ std::string RowVector::deprecatedToString(
 void RowVector::ensureWritable(const SelectivityVector& rows) {
   for (int i = 0; i < childrenSize_; i++) {
     if (children_[i]) {
-      BaseVector::ensureWritable(
-          rows, children_[i]->type(), BaseVector::pool_, children_[i]);
+      ensureChildWritable(
+          rows,
+          children_[i]->type(),
+          BaseVector::pool_,
+          rawNulls_,
+          size(),
+          children_[i]);
     }
   }
   BaseVector::ensureWritable(rows);
@@ -501,6 +596,8 @@ void RowVector::prepareForReuse() {
 }
 
 VectorPtr RowVector::slice(vector_size_t offset, vector_size_t length) const {
+  auto nulls = sliceNulls(offset, length);
+  const auto* rawSlicedNulls = nulls ? nulls->as<uint64_t>() : nullptr;
   std::vector<VectorPtr> children(children_.size());
   for (int i = 0; i < children_.size(); ++i) {
     if (children_[i]) {
@@ -508,12 +605,13 @@ VectorPtr RowVector::slice(vector_size_t offset, vector_size_t length) const {
       // null. Slicing it past its end would read past its size.
       const auto childSize = children_[i]->size();
       const auto childOffset = std::min(offset, childSize);
-      children[i] = children_[i]->slice(
-          childOffset, std::min(length, childSize - childOffset));
+      const auto childLength = std::min(length, childSize - childOffset);
+      children[i] = sliceChildWithParentNulls(
+          children_[i], childOffset, childLength, rawSlicedNulls, pool_);
     }
   }
   return std::make_shared<RowVector>(
-      pool_, type_, sliceNulls(offset, length), length, std::move(children));
+      pool_, type_, std::move(nulls), length, std::move(children));
 }
 
 BaseVector* RowVector::loadedVector() {
