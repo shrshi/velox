@@ -567,6 +567,23 @@ class CudfHashJoinBaseAdapter : public OperatorAdapter {
             planNode->id());
         return false;
       }
+      // CudfHashJoinProbe has no non-AST filter path for these joins.
+      if ((joinPlanNode->isLeftSemiFilterJoin() ||
+           joinPlanNode->isRightSemiFilterJoin() ||
+           joinPlanNode->isAntiJoin() || joinPlanNode->isFullJoin() ||
+           joinPlanNode->isLeftSemiProjectJoin()) &&
+          !CudfHashJoinProbe::canUseAstFilter(
+              expression::optimize(
+                  joinPlanNode->filter(),
+                  ctx->task->queryCtx().get(),
+                  op->pool()),
+              joinPlanNode->sources()[0]->outputType(),
+              joinPlanNode->sources()[1]->outputType())) {
+        LOG_FALLBACK(
+            "HashJoin filter cannot be evaluated as a cuDF AST, PlanNode id: {}",
+            planNode->id());
+        return false;
+      }
     }
 
     // Reject if any join source has types that cuDF cannot represent.

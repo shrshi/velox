@@ -291,6 +291,146 @@ TEST_F(HashJoinTest, countStarOverLikeFilterSpanningBothSidesJoin) {
   AssertQueryBuilder(plan).assertResults(expected);
 }
 
+// Semi, anti, full and left semi project joins need an AST filter, so a
+// filter that can't be evaluated as an AST keeps them on the CPU.
+class HashJoinNonAstFilterTest : public HashJoinTest {
+ protected:
+  void SetUp() override {
+    HashJoinTest::SetUp();
+    cudf_velox::registerPrestoFunctions(
+        cudf_velox::CudfConfig::getInstance().functionNamePrefix);
+    probe_ = makeRowVector(
+        {"k", "t_val"},
+        {makeFlatVector<int32_t>({1, 2, 2, 3}),
+         makeFlatVector<std::string>({"x", "6", "2.5", "-10"})});
+    build_ = makeRowVector(
+        {"u_k", "u_threshold", "u_pattern", "u_ts"},
+        {makeFlatVector<int32_t>({2, 3, 4}),
+         makeFlatVector<double>({5.0, 0.0, 1.0}),
+         makeFlatVector<std::string>({"2%", "%5", "%"}),
+         makeFlatVector<Timestamp>(
+             {Timestamp(1, 0), Timestamp(2, 0), Timestamp(3, 0)})});
+    createDuckDbTable("t", {probe_});
+    createDuckDbTable("u", {build_});
+  }
+
+  void TearDown() override {
+    probe_.reset();
+    build_.reset();
+    HashJoinTest::TearDown();
+  }
+
+  void assertJoin(
+      core::JoinType joinType,
+      const std::string& filter,
+      const std::vector<std::string>& outputLayout,
+      const std::string& referenceQuery) {
+    auto planNodeIdGenerator = std::make_shared<core::PlanNodeIdGenerator>();
+    auto plan =
+        PlanBuilder(planNodeIdGenerator)
+            .values({probe_})
+            .hashJoin(
+                {"k"},
+                {"u_k"},
+                PlanBuilder(planNodeIdGenerator).values({build_}).planNode(),
+                filter,
+                outputLayout,
+                joinType)
+            .planNode();
+    assertQuery(plan, referenceQuery);
+  }
+
+  RowVectorPtr probe_;
+  RowVectorPtr build_;
+};
+
+TEST_F(HashJoinNonAstFilterTest, leftSemiFilterCrossSideNonAst) {
+  VELOX_ASSERT_THROW(
+      assertJoin(
+          core::JoinType::kLeftSemiFilter,
+          "t_val LIKE u_pattern",
+          {"k", "t_val"},
+          "SELECT k, t_val FROM t WHERE EXISTS (SELECT * FROM u "
+          "WHERE u_k = k AND t_val LIKE u_pattern)"),
+      "Replacement with cuDF operator failed");
+}
+
+TEST_F(HashJoinNonAstFilterTest, rightSemiFilterCrossSideNonAst) {
+  VELOX_ASSERT_THROW(
+      assertJoin(
+          core::JoinType::kRightSemiFilter,
+          "t_val LIKE u_pattern",
+          {"u_k", "u_threshold"},
+          "SELECT u_k, u_threshold FROM u WHERE EXISTS (SELECT * FROM t "
+          "WHERE u_k = k AND t_val LIKE u_pattern)"),
+      "Replacement with cuDF operator failed");
+}
+
+TEST_F(HashJoinNonAstFilterTest, antiCrossSideNonAst) {
+  VELOX_ASSERT_THROW(
+      assertJoin(
+          core::JoinType::kAnti,
+          "t_val LIKE u_pattern",
+          {"k", "t_val"},
+          "SELECT k, t_val FROM t WHERE NOT EXISTS (SELECT * FROM u "
+          "WHERE u_k = k AND t_val LIKE u_pattern)"),
+      "Replacement with cuDF operator failed");
+}
+
+TEST_F(HashJoinNonAstFilterTest, fullCrossSideNonAst) {
+  VELOX_ASSERT_THROW(
+      assertJoin(
+          core::JoinType::kFull,
+          "t_val LIKE u_pattern",
+          {"k", "t_val", "u_k", "u_threshold"},
+          "SELECT k, t_val, u_k, u_threshold FROM t FULL OUTER JOIN u "
+          "ON u_k = k AND t_val LIKE u_pattern"),
+      "Replacement with cuDF operator failed");
+}
+
+TEST_F(HashJoinNonAstFilterTest, leftSemiProjectCrossSideNonAst) {
+  VELOX_ASSERT_THROW(
+      assertJoin(
+          core::JoinType::kLeftSemiProject,
+          "t_val LIKE u_pattern",
+          {"k", "t_val", "match"},
+          "SELECT k, t_val, EXISTS (SELECT * FROM u "
+          "WHERE u_k = k AND t_val LIKE u_pattern) FROM t"),
+      "Replacement with cuDF operator failed");
+}
+
+TEST_F(HashJoinNonAstFilterTest, leftSemiFilterAstUnsupportedType) {
+  VELOX_ASSERT_THROW(
+      assertJoin(
+          core::JoinType::kLeftSemiFilter,
+          "u_ts < TIMESTAMP '1970-01-01 00:00:02'",
+          {"k", "t_val"},
+          "SELECT k, t_val FROM t WHERE EXISTS (SELECT * FROM u "
+          "WHERE u_k = k AND u_ts < TIMESTAMP '1970-01-01 00:00:02')"),
+      "Replacement with cuDF operator failed");
+}
+
+// Inner joins evaluate such a filter with filterEvaluator_ on the GPU.
+TEST_F(HashJoinNonAstFilterTest, innerAstUnsupportedType) {
+  assertJoin(
+      core::JoinType::kInner,
+      "u_ts < TIMESTAMP '1970-01-01 00:00:02'",
+      {"k", "t_val", "u_k"},
+      "SELECT k, t_val, u_k FROM t, u "
+      "WHERE u_k = k AND u_ts < TIMESTAMP '1970-01-01 00:00:02'");
+}
+
+TEST_F(HashJoinNonAstFilterTest, fullAstUnsupportedType) {
+  VELOX_ASSERT_THROW(
+      assertJoin(
+          core::JoinType::kFull,
+          "u_ts < TIMESTAMP '1970-01-01 00:00:02'",
+          {"k", "t_val", "u_k", "u_threshold"},
+          "SELECT k, t_val, u_k, u_threshold FROM t FULL OUTER JOIN u "
+          "ON u_k = k AND u_ts < TIMESTAMP '1970-01-01 00:00:02'"),
+      "Replacement with cuDF operator failed");
+}
+
 TEST_F(HashJoinTest, countStarOverFullJoinWithZeroColumnOutput) {
   auto probe = makeNamedRowVector("k", makeFlatVector<int32_t>({1, 2, 2, 3}));
   auto build = makeNamedRowVector("u_k", makeFlatVector<int32_t>({2, 2, 3, 4}));
