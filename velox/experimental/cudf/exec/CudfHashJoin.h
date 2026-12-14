@@ -24,6 +24,7 @@
 #include "velox/experimental/cudf/exec/CudfOperator.h"
 #include "velox/experimental/cudf/expression/AstExpression.h"
 #include "velox/experimental/cudf/expression/AstExpressionUtils.h"
+#include "velox/experimental/cudf/expression/AstUtils.h"
 #include "velox/experimental/cudf/vector/CudfVector.h"
 
 #include "velox/core/PlanNode.h"
@@ -113,6 +114,19 @@ class CudfHashJoinProbe : public CudfOperatorBase {
         joinType == core::JoinType::kFull;
   }
 
+  /// Returns true if the optimized join filter can be evaluated as a cuDF AST.
+  /// It can't if it has a type the AST/JIT evaluator can't handle (the same
+  /// shallow check as regular expression evaluation) or a non-AST
+  /// subexpression spanning both sides, e.g. a switch over probe and build
+  /// columns.
+  static bool canUseAstFilter(
+      const core::TypedExprPtr& filter,
+      const RowTypePtr& probeType,
+      const RowTypePtr& buildType) {
+    return !containsAstUnsupportedType(filter) &&
+        !hasNonAstSubexprSpanningBothSides(filter, probeType, buildType);
+  }
+
   bool isFinished() override;
 
  protected:
@@ -127,8 +141,7 @@ class CudfHashJoinProbe : public CudfOperatorBase {
   std::optional<CudfHashJoinBuildData> hashObject_;
 
   // Filter related members
-  /** @brief Whether to use AST-based filtering (false if filter spans both
-   * sides or if filter deals with decimal types) */
+  /** @brief Whether to use AST-based filtering, see canUseAstFilter() */
   bool useAstFilter_{true};
   /** @brief CUDF AST tree for join filter evaluation */
   cudf::ast::tree tree_;

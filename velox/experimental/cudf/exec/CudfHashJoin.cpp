@@ -310,13 +310,6 @@ void CudfHashJoinProbe::initialize() {
   const auto optimizedFilter =
       expression::optimize(joinNode_->filter(), queryCtx, pool);
 
-  // Disable AST-based filtering (and force precomputation) if the filter
-  // expression contains a type the AST/JIT evaluator can't handle, using the
-  // same shallow check applied during regular expression evaluation.
-  if (containsAstUnsupportedType(optimizedFilter)) {
-    useAstFilter_ = false;
-  }
-
   // Create a reusable evaluator for the filter column. This is expensive to
   // build, and the expression + input schema are stable for the lifetime of
   // the operator instance.
@@ -327,14 +320,9 @@ void CudfHashJoinProbe::initialize() {
       pool,
       config);
 
-  // Check if the filter expression spans both join sides (e.g., switch
-  // expressions referencing columns from both probe and build). If so, we
-  // cannot use AST-based filtering and must fall back to filterEvaluator_.
-  if (hasNonAstSubexprSpanningBothSides(
-          optimizedFilter, probeType_, buildType_)) {
-    VLOG(1) << "Filter expression spans both join sides, using "
-               "filterEvaluator_ instead of AST";
-    useAstFilter_ = false;
+  useAstFilter_ = canUseAstFilter(optimizedFilter, probeType_, buildType_);
+  if (!useAstFilter_) {
+    VLOG(1) << "Filter can't be evaluated as an AST, using filterEvaluator_";
   }
 
   // Validate AST filtering for this join type now to avoid run-time error.

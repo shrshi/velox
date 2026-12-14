@@ -292,9 +292,8 @@ TEST_F(HashJoinTest, countStarOverLikeFilterSpanningBothSidesJoin) {
 }
 
 // Semi, anti, full and left semi project joins need an AST filter, so a
-// filter with a non-AST subexpression spanning both sides keeps them on the
-// CPU.
-class HashJoinCrossSideFilterTest : public HashJoinTest {
+// filter that can't be evaluated as an AST keeps them on the CPU.
+class HashJoinNonAstFilterTest : public HashJoinTest {
  protected:
   void SetUp() override {
     HashJoinTest::SetUp();
@@ -305,10 +304,12 @@ class HashJoinCrossSideFilterTest : public HashJoinTest {
         {makeFlatVector<int32_t>({1, 2, 2, 3}),
          makeFlatVector<std::string>({"x", "6", "2.5", "-10"})});
     build_ = makeRowVector(
-        {"u_k", "u_threshold", "u_pattern"},
+        {"u_k", "u_threshold", "u_pattern", "u_ts"},
         {makeFlatVector<int32_t>({2, 3, 4}),
          makeFlatVector<double>({5.0, 0.0, 1.0}),
-         makeFlatVector<std::string>({"2%", "%5", "%"})});
+         makeFlatVector<std::string>({"2%", "%5", "%"}),
+         makeFlatVector<Timestamp>(
+             {Timestamp(1, 0), Timestamp(2, 0), Timestamp(3, 0)})});
     createDuckDbTable("t", {probe_});
     createDuckDbTable("u", {build_});
   }
@@ -343,7 +344,7 @@ class HashJoinCrossSideFilterTest : public HashJoinTest {
   RowVectorPtr build_;
 };
 
-TEST_F(HashJoinCrossSideFilterTest, leftSemiFilterCrossSideNonAst) {
+TEST_F(HashJoinNonAstFilterTest, leftSemiFilterCrossSideNonAst) {
   VELOX_ASSERT_THROW(
       assertJoin(
           core::JoinType::kLeftSemiFilter,
@@ -354,7 +355,7 @@ TEST_F(HashJoinCrossSideFilterTest, leftSemiFilterCrossSideNonAst) {
       "Replacement with cuDF operator failed");
 }
 
-TEST_F(HashJoinCrossSideFilterTest, rightSemiFilterCrossSideNonAst) {
+TEST_F(HashJoinNonAstFilterTest, rightSemiFilterCrossSideNonAst) {
   VELOX_ASSERT_THROW(
       assertJoin(
           core::JoinType::kRightSemiFilter,
@@ -365,7 +366,7 @@ TEST_F(HashJoinCrossSideFilterTest, rightSemiFilterCrossSideNonAst) {
       "Replacement with cuDF operator failed");
 }
 
-TEST_F(HashJoinCrossSideFilterTest, antiCrossSideNonAst) {
+TEST_F(HashJoinNonAstFilterTest, antiCrossSideNonAst) {
   VELOX_ASSERT_THROW(
       assertJoin(
           core::JoinType::kAnti,
@@ -376,7 +377,7 @@ TEST_F(HashJoinCrossSideFilterTest, antiCrossSideNonAst) {
       "Replacement with cuDF operator failed");
 }
 
-TEST_F(HashJoinCrossSideFilterTest, fullCrossSideNonAst) {
+TEST_F(HashJoinNonAstFilterTest, fullCrossSideNonAst) {
   VELOX_ASSERT_THROW(
       assertJoin(
           core::JoinType::kFull,
@@ -387,7 +388,7 @@ TEST_F(HashJoinCrossSideFilterTest, fullCrossSideNonAst) {
       "Replacement with cuDF operator failed");
 }
 
-TEST_F(HashJoinCrossSideFilterTest, leftSemiProjectCrossSideNonAst) {
+TEST_F(HashJoinNonAstFilterTest, leftSemiProjectCrossSideNonAst) {
   VELOX_ASSERT_THROW(
       assertJoin(
           core::JoinType::kLeftSemiProject,
@@ -395,6 +396,38 @@ TEST_F(HashJoinCrossSideFilterTest, leftSemiProjectCrossSideNonAst) {
           {"k", "t_val", "match"},
           "SELECT k, t_val, EXISTS (SELECT * FROM u "
           "WHERE u_k = k AND t_val LIKE u_pattern) FROM t"),
+      "Replacement with cuDF operator failed");
+}
+
+TEST_F(HashJoinNonAstFilterTest, leftSemiFilterAstUnsupportedType) {
+  VELOX_ASSERT_THROW(
+      assertJoin(
+          core::JoinType::kLeftSemiFilter,
+          "u_ts < TIMESTAMP '1970-01-01 00:00:02'",
+          {"k", "t_val"},
+          "SELECT k, t_val FROM t WHERE EXISTS (SELECT * FROM u "
+          "WHERE u_k = k AND u_ts < TIMESTAMP '1970-01-01 00:00:02')"),
+      "Replacement with cuDF operator failed");
+}
+
+// Inner joins evaluate such a filter with filterEvaluator_ on the GPU.
+TEST_F(HashJoinNonAstFilterTest, innerAstUnsupportedType) {
+  assertJoin(
+      core::JoinType::kInner,
+      "u_ts < TIMESTAMP '1970-01-01 00:00:02'",
+      {"k", "t_val", "u_k"},
+      "SELECT k, t_val, u_k FROM t, u "
+      "WHERE u_k = k AND u_ts < TIMESTAMP '1970-01-01 00:00:02'");
+}
+
+TEST_F(HashJoinNonAstFilterTest, fullAstUnsupportedType) {
+  VELOX_ASSERT_THROW(
+      assertJoin(
+          core::JoinType::kFull,
+          "u_ts < TIMESTAMP '1970-01-01 00:00:02'",
+          {"k", "t_val", "u_k", "u_threshold"},
+          "SELECT k, t_val, u_k, u_threshold FROM t FULL OUTER JOIN u "
+          "ON u_k = k AND u_ts < TIMESTAMP '1970-01-01 00:00:02'"),
       "Replacement with cuDF operator failed");
 }
 
