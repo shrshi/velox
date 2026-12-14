@@ -151,12 +151,11 @@ void FieldReference::apply(
       !context.lazyDereference()) {
     child = BaseVector::loadedVectorShared(child);
   }
-  if (!inputs_.empty() && !isLazyNotLoaded(*child)) {
+  if (!inputs_.empty()) {
     child = velox::detail::applyParentNulls(
         child, row->rawNulls(), row->size(), context.pool());
   }
-  const bool resultIsProvided = result.get() != nullptr;
-  if (resultIsProvided) {
+  if (result.get()) {
     if (useDecode) {
       child = peeledEncoding->wrap(type_, context.pool(), child, *nonNullRows);
     }
@@ -176,20 +175,7 @@ void FieldReference::apply(
 
   // Check for nulls in the input struct. Propagate these nulls to 'result'.
   if (!inputs_.empty() && decoded.mayHaveNulls()) {
-    if (!useDecode && !resultIsProvided && row->rawNulls()) {
-      const auto maskEnd = std::max(rows.end(), result->size());
-      LocalSelectivityVector allStructRows(context, maskEnd);
-      allStructRows->setAll();
-      if (maskEnd > row->size()) {
-        std::vector<uint64_t> paddedNulls(bits::nwords(maskEnd), bits::kNull64);
-        bits::copyBits(row->rawNulls(), 0, paddedNulls.data(), 0, row->size());
-        addNulls(*allStructRows, paddedNulls.data(), context, result);
-      } else {
-        addNulls(*allStructRows, row->rawNulls(), context, result);
-      }
-    } else {
-      addNulls(rows, decoded.nulls(&rows), context, result);
-    }
+    addNulls(rows, decoded.nulls(&rows), context, result);
   }
 }
 

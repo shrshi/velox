@@ -402,8 +402,6 @@ VectorPtr EvalCtx::ensureFieldLoaded(
 VectorPtr extendSizeByWrappingInDictionary(
     VectorPtr& vector,
     vector_size_t targetSize,
-    const SelectivityVector& rows,
-    const uint64_t* rawNulls,
     EvalCtx& context) {
   auto currentSize = vector->size();
   targetSize = std::max(targetSize, currentSize);
@@ -414,59 +412,27 @@ VectorPtr extendSizeByWrappingInDictionary(
   // Only fill in indices for existing rows in the vector.
   std::iota(rawIndices, rawIndices + currentSize, 0);
   // A nulls buffer is required otherwise wrapInDictionary() can return a
-  // constant. Populate nulls before wrapInDictionary() so null positions are
-  // skipped during index-bounds validation (including currentSize == 0) and
-  // any redundant-dictionary flattening.
-  auto nulls = allocateNulls(
-      targetSize,
-      context.pool(),
-      currentSize == 0 ? bits::kNull : bits::kNotNull);
-  if (rawNulls != nullptr && rows.hasSelections() && currentSize > 0) {
-    auto* targetNulls = nulls->asMutable<uint64_t>();
-    const uint64_t* selected = rows.asRange().bits();
-    bits::forEachWord(
-        rows.begin(),
-        rows.end(),
-        [targetNulls, rawNulls, selected](int32_t idx, uint64_t mask) {
-          targetNulls[idx] &= ~mask | (rawNulls[idx] | ~selected[idx]);
-        },
-        [targetNulls, rawNulls, selected](int32_t idx) {
-          targetNulls[idx] &= rawNulls[idx] | ~selected[idx];
-        });
-  }
+  // constant. Moreover, nulls will eventually be added, so it's not wasteful.
+  auto nulls = allocateNulls(targetSize, context.pool());
   return BaseVector::wrapInDictionary(
       std::move(nulls), std::move(indices), targetSize, std::move(vector));
 }
 
-// Ensures a primitive vector has unique, writable buffers of at least
-// 'targetSize', skipping copy-on-write on rows that will immediately be marked
-// null by 'rawNulls'.
-void ensurePrimitiveWritableForNulls(
+// Utility function used to resize a primitive type vector while ensuring that
+// the result has all unique and writable buffers.
+void resizePrimitiveTypeVectors(
     VectorPtr& vector,
     vector_size_t targetSize,
-    const SelectivityVector& rows,
-    const uint64_t* rawNulls,
     EvalCtx& context) {
   VELOX_DCHECK(
       vector->type()->isPrimitiveType(), "Only used for primitive types.");
   auto currentSize = vector->size();
-  LocalSelectivityVector writableRows(
-      context, std::max(currentSize, targetSize));
-  writableRows->setValidRange(0, currentSize, false);
-  if (currentSize < targetSize) {
-    writableRows->setValidRange(currentSize, targetSize, true);
-  }
-  if (rawNulls != nullptr && rows.hasSelections()) {
-    const auto limit = std::min(currentSize, rows.end());
-    for (auto i = rows.begin(); i < limit; ++i) {
-      if (rows.isValid(i) && bits::isBitNull(rawNulls, i)) {
-        writableRows->setValid(i, true);
-      }
-    }
-  }
-  writableRows->updateBounds();
+  LocalSelectivityVector extraRows(context, targetSize);
+  extraRows->setValidRange(0, currentSize, false);
+  extraRows->setValidRange(currentSize, targetSize, true);
+  extraRows->updateBounds();
   BaseVector::ensureWritable(
-      *writableRows, vector->type(), context.pool(), vector);
+      *extraRows, vector->type(), context.pool(), vector);
 }
 
 // static
@@ -500,11 +466,14 @@ void EvalCtx::addNulls(
   auto targetSize = rows.end();
   if (result.use_count() != 1 || !result->isNullsWritable()) {
     if (result->type()->isPrimitiveType()) {
-      ensurePrimitiveWritableForNulls(
-          result, targetSize, rows, rawNulls, context);
+      if (currentSize < targetSize) {
+        resizePrimitiveTypeVectors(result, targetSize, context);
+      } else {
+        BaseVector::ensureWritable(
+            SelectivityVector::empty(), type, context.pool(), result);
+      }
     } else {
-      result = extendSizeByWrappingInDictionary(
-          result, targetSize, rows, rawNulls, context);
+      result = extendSizeByWrappingInDictionary(result, targetSize, context);
     }
   } else if (currentSize < targetSize) {
     VELOX_DCHECK(
@@ -518,11 +487,9 @@ void EvalCtx::addNulls(
       if (result->type()->isPrimitiveType()) {
         // A flat vector can still have a shared values_ buffer so we ensure all
         // its buffers are unique while resizing.
-        ensurePrimitiveWritableForNulls(
-            result, targetSize, rows, rawNulls, context);
+        resizePrimitiveTypeVectors(result, targetSize, context);
       } else {
-        result = extendSizeByWrappingInDictionary(
-            result, targetSize, rows, rawNulls, context);
+        result = extendSizeByWrappingInDictionary(result, targetSize, context);
       }
     }
   }

@@ -1400,6 +1400,30 @@ SelectivityVector selectContainerElementRows(
   return elementRows;
 }
 
+SelectivityVector clipValidRows(
+    const SelectivityVector* validRows,
+    const uint64_t* rawNulls,
+    vector_size_t rowSize,
+    vector_size_t targetSize) {
+  const auto limit = std::min(rowSize, targetSize);
+  SelectivityVector result(targetSize, false);
+  if (validRows) {
+    const auto end = std::min(limit, validRows->end());
+    validRows->applyToSelected([&](vector_size_t row) {
+      if (row < end) {
+        result.setValid(row, true);
+      }
+    });
+  } else {
+    result.setValidRange(0, limit, true);
+  }
+  result.updateBounds();
+  if (rawNulls && limit > 0) {
+    result.deselectNulls(rawNulls, 0, limit);
+  }
+  return result;
+}
+
 void flattenVectorImpl(VectorPtr& vector, const SelectivityVector* validRows) {
   if (!vector) {
     return;
@@ -1410,41 +1434,23 @@ void flattenVectorImpl(VectorPtr& vector, const SelectivityVector* validRows) {
     case VectorEncoding::Simple::ROW: {
       auto* rowVector = vector->asUnchecked<RowVector>();
       const auto rowSize = rowVector->size();
-      std::optional<SelectivityVector> childValidRows;
-      if (validRows || rowVector->rawNulls()) {
-        childValidRows.emplace(rowSize, validRows == nullptr);
-        if (validRows) {
-          const auto limit = std::min(rowSize, validRows->end());
-          validRows->applyToSelected([&](vector_size_t row) {
-            if (row < limit) {
-              childValidRows->setValid(row, true);
-            }
-          });
-          childValidRows->updateBounds();
-        }
-        if (const auto* rawNulls = rowVector->rawNulls()) {
-          childValidRows->deselectNulls(rawNulls, 0, rowSize);
-        }
+      const auto* rawNulls = rowVector->rawNulls();
+      std::optional<SelectivityVector> sharedRows;
+      if (validRows || rawNulls) {
+        sharedRows = clipValidRows(validRows, rawNulls, rowSize, rowSize);
       }
-      SelectivityVector resizedChildRows;
       for (auto& child : rowVector->children()) {
         if (!child) {
           continue;
         }
-        if (!childValidRows.has_value()) {
+        if (!sharedRows.has_value()) {
           flattenVectorImpl(child, nullptr);
         } else if (child->size() == rowSize) {
-          flattenVectorImpl(child, &childValidRows.value());
+          flattenVectorImpl(child, &sharedRows.value());
         } else {
-          resizedChildRows.resizeFill(child->size(), false);
-          const auto limit = std::min(rowSize, child->size());
-          childValidRows->applyToSelected([&](vector_size_t row) {
-            if (row < limit) {
-              resizedChildRows.setValid(row, true);
-            }
-          });
-          resizedChildRows.updateBounds();
-          flattenVectorImpl(child, &resizedChildRows);
+          auto childRows =
+              clipValidRows(validRows, rawNulls, rowSize, child->size());
+          flattenVectorImpl(child, &childRows);
         }
       }
       return;
