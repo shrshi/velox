@@ -129,7 +129,16 @@ class MapFromEntriesFunction : public exec::VectorFunction {
 
     exec::LocalSelectivityVector remainingRows(context, rows);
     auto rowVector = decodedRowVector->base()->as<RowVector>();
-    auto keyVector = rowVector->childAt(0);
+    auto keyVector = velox::detail::applyParentNulls(
+        rowVector->childAt(0),
+        rowVector->rawNulls(),
+        rowVector->size(),
+        context.pool());
+    auto valueVector = velox::detail::applyParentNulls(
+        rowVector->childAt(1),
+        rowVector->rawNulls(),
+        rowVector->size(),
+        context.pool());
 
     BufferPtr sizes = allocateSizes(rows.end(), context.pool());
     vector_size_t* mutableSizes = sizes->asMutable<vector_size_t>();
@@ -178,29 +187,21 @@ class MapFromEntriesFunction : public exec::VectorFunction {
     VectorPtr wrappedKeys;
     VectorPtr wrappedValues;
     if (decodedRowVector->isIdentityMapping()) {
-      wrappedKeys = rowVector->childAt(0);
-      wrappedValues = rowVector->childAt(1);
+      wrappedKeys = keyVector;
+      wrappedValues = valueVector;
     } else if (decodedRowVector->isConstantMapping()) {
       if (decodedRowVector->isNullAt(0)) {
         // If top level row is null, child might not be addressable at index 0
         // so we do not try to read it.
         wrappedKeys = BaseVector::createNullConstant(
-            rowVector->childAt(0)->type(),
-            decodedRowVector->size(),
-            context.pool());
+            keyVector->type(), decodedRowVector->size(), context.pool());
         wrappedValues = BaseVector::createNullConstant(
-            rowVector->childAt(1)->type(),
-            decodedRowVector->size(),
-            context.pool());
+            valueVector->type(), decodedRowVector->size(), context.pool());
       } else {
         wrappedKeys = BaseVector::wrapInConstant(
-            decodedRowVector->size(),
-            decodedRowVector->index(0),
-            rowVector->childAt(0));
+            decodedRowVector->size(), decodedRowVector->index(0), keyVector);
         wrappedValues = BaseVector::wrapInConstant(
-            decodedRowVector->size(),
-            decodedRowVector->index(0),
-            rowVector->childAt(1));
+            decodedRowVector->size(), decodedRowVector->index(0), valueVector);
       }
     } else {
       // Dictionary.
@@ -220,15 +221,9 @@ class MapFromEntriesFunction : public exec::VectorFunction {
         }
       }
       wrappedKeys = BaseVector::wrapInDictionary(
-          rowVectorNulls,
-          indices,
-          decodedRowVector->size(),
-          rowVector->childAt(0));
+          rowVectorNulls, indices, decodedRowVector->size(), keyVector);
       wrappedValues = BaseVector::wrapInDictionary(
-          rowVectorNulls,
-          indices,
-          decodedRowVector->size(),
-          rowVector->childAt(1));
+          rowVectorNulls, indices, decodedRowVector->size(), valueVector);
     }
 
     // For Presto, need construct map vector based on input nulls for possible

@@ -287,7 +287,7 @@ TEST_F(PrefixSortTest, fuzz) {
       SCOPED_TRACE(fmt::format("{}", type->toString()));
       VectorFuzzer fuzzer(
           {.vectorSize = 10'240, .nullRatio = nullRatio}, pool());
-      RowVectorPtr data = fuzzer.fuzzRow(ROW({type}));
+      RowVectorPtr data = fuzzer.fuzzInputRow(ROW({type}));
 
       testPrefixSort({kAsc}, data);
       testPrefixSort({kDesc}, data);
@@ -320,7 +320,7 @@ TEST_F(PrefixSortTest, fuzzMulti) {
       auto type2 = fuzzer.randType(keyTypes, 0);
 
       SCOPED_TRACE(fmt::format("{}, {}", type1->toString(), type2->toString()));
-      auto data = fuzzer.fuzzRow(ROW({type1, type2, VARCHAR()}));
+      auto data = fuzzer.fuzzInputRow(ROW({type1, type2, VARCHAR()}));
 
       testPrefixSort({kAsc, kAsc}, data);
       testPrefixSort({kDesc, kDesc}, data);

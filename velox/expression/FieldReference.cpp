@@ -151,6 +151,10 @@ void FieldReference::apply(
       !context.lazyDereference()) {
     child = BaseVector::loadedVectorShared(child);
   }
+  if (!inputs_.empty() && !isLazyNotLoaded(*child)) {
+    child = velox::detail::applyParentNulls(
+        child, row->rawNulls(), row->size(), context.pool());
+  }
   const bool resultIsProvided = result.get() != nullptr;
   if (resultIsProvided) {
     if (useDecode) {

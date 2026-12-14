@@ -119,6 +119,7 @@ class UnsafeRowFast {
   int32_t serializeRow(vector_size_t index, char* buffer) const;
 
   const TypeKind typeKind_;
+  VectorPtr vector_;
   DecodedVector decoded_;
 
   /// True if values of 'typeKind_' have fixed width.

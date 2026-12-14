@@ -200,13 +200,13 @@ void serializeTyped<TypeKind::VARBINARY>(
 } // namespace
 
 CompactRow::CompactRow(const RowVectorPtr& vector)
-    : typeKind_{vector->typeKind()}, decoded_{*vector} {
-  initialize(vector->type());
+    : typeKind_{vector->typeKind()}, vector_{vector}, decoded_{*vector_} {
+  initialize(vector_->type());
 }
 
 CompactRow::CompactRow(const VectorPtr& vector)
-    : typeKind_{vector->typeKind()}, decoded_{*vector} {
-  initialize(vector->type());
+    : typeKind_{vector->typeKind()}, vector_{vector}, decoded_{*vector_} {
+  initialize(vector_->type());
 }
 
 void CompactRow::initialize(const TypePtr& type) {
@@ -238,8 +238,11 @@ void CompactRow::initialize(const TypePtr& type) {
     }
     case TypeKind::ROW: {
       auto* rowBase = base->as<RowVector>();
+      const auto* rawNulls = rowBase->rawNulls();
       for (const auto& child : rowBase->children()) {
-        children_.push_back(CompactRow(child));
+        children_.push_back(CompactRow(
+            velox::detail::applyParentNulls(
+                child, rawNulls, rowBase->size(), rowBase->pool())));
         childIsFixedWidth_.push_back(child->type()->isFixedWidth());
       }
 

@@ -50,13 +50,13 @@ std::optional<int32_t> UnsafeRowFast::fixedRowSize(const RowTypePtr& rowType) {
 }
 
 UnsafeRowFast::UnsafeRowFast(const RowVectorPtr& vector)
-    : typeKind_{vector->typeKind()}, decoded_{*vector} {
-  initialize(vector->type());
+    : typeKind_{vector->typeKind()}, vector_{vector}, decoded_{*vector_} {
+  initialize(vector_->type());
 }
 
 UnsafeRowFast::UnsafeRowFast(const VectorPtr& vector)
-    : typeKind_{vector->typeKind()}, decoded_{*vector} {
-  initialize(vector->type());
+    : typeKind_{vector->typeKind()}, vector_{vector}, decoded_{*vector_} {
+  initialize(vector_->type());
 }
 
 void UnsafeRowFast::initialize(const TypePtr& type) {
@@ -82,8 +82,11 @@ void UnsafeRowFast::initialize(const TypePtr& type) {
     }
     case TypeKind::ROW: {
       auto rowBase = base->as<RowVector>();
+      const auto* rawNulls = rowBase->rawNulls();
       for (const auto& child : rowBase->children()) {
-        children_.push_back(UnsafeRowFast(child));
+        children_.push_back(UnsafeRowFast(
+            velox::detail::applyParentNulls(
+                child, rawNulls, rowBase->size(), rowBase->pool())));
         childIsFixedWidth_.push_back(isFixedWidth(child->type()));
       }
 

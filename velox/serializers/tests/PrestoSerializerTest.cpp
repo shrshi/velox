@@ -556,8 +556,8 @@ class PrestoSerializerTest
       auto actualEncoding = actual->childAt(i)->encoding();
 
       if (allowFlatteningDictionaries &&
-          actualEncoding == VectorEncoding::Simple::FLAT &&
-          expectedEncoding == VectorEncoding::Simple::DICTIONARY) {
+          expectedEncoding == VectorEncoding::Simple::DICTIONARY &&
+          actualEncoding == expected->childAt(i)->wrappedVector()->encoding()) {
         continue;
       }
 

@@ -214,11 +214,14 @@ class RowVectorHasher : public SparkVectorHasher<HashClass> {
     base_ = decoded.base()->as<RowVector>();
     indices_ = decoded.indices();
 
-    SelectivityVector rows(base_->size());
+    maskedChildren_.resize(base_->childrenSize());
     decodedChildren_.resize(base_->childrenSize());
     hashers_.resize(base_->childrenSize());
     for (auto i = 0; i < base_->childrenSize(); ++i) {
-      decodedChildren_[i].decode(*base_->childAt(i), rows);
+      maskedChildren_[i] = velox::detail::applyParentNulls(
+          base_->childAt(i), base_->rawNulls(), base_->size(), base_->pool());
+      SelectivityVector rows(maskedChildren_[i]->size());
+      decodedChildren_[i].decode(*maskedChildren_[i], rows);
       hashers_[i] = createVectorHasher<HashClass>(decodedChildren_[i]);
     }
   }
@@ -234,6 +237,7 @@ class RowVectorHasher : public SparkVectorHasher<HashClass> {
  private:
   const RowVector* base_;
   const int32_t* indices_;
+  std::vector<VectorPtr> maskedChildren_;
   std::vector<DecodedVector> decodedChildren_;
   std::vector<std::shared_ptr<SparkVectorHasher<HashClass>>> hashers_;
 };

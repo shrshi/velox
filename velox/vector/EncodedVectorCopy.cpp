@@ -440,11 +440,20 @@ VectorPtr newDictionary(
   auto indices = allocateIndices(size, options.pool);
   VectorPtr alphabet;
   if (options.reuseSource) {
-    copyIndices(
-        decodedSource.indices(),
-        ranges,
-        0,
-        indices->asMutable<vector_size_t>());
+    auto* rawIndices = indices->asMutable<vector_size_t>();
+    if (!decodedSource.mayHaveNulls()) {
+      copyIndices(decodedSource.indices(), ranges, 0, rawIndices);
+    } else {
+      const auto* sourceIndices = decodedSource.indices();
+      for (const auto& range : ranges) {
+        for (vector_size_t i = 0; i < range.count; ++i) {
+          if (!decodedSource.isNullAt(range.sourceIndex + i)) {
+            rawIndices[range.targetIndex + i] =
+                sourceIndices[range.sourceIndex + i];
+          }
+        }
+      }
+    }
     alphabet = sourceBase;
   } else {
     auto baseRanges = toBaseRanges(
@@ -459,15 +468,16 @@ VectorPtr newFlat(
     const EncodedVectorCopyOptions& options,
     const VectorPtr& source,
     const folly::Range<const BaseVector::CopyRange*>& ranges) {
-  if (options.reuseSource && ranges.size() == 1) {
+  const auto size = newTargetSize(ranges);
+  if (options.reuseSource && ranges.size() == 1 && ranges[0].targetIndex == 0 &&
+      ranges[0].count == size) {
     if (ranges[0].sourceIndex == 0 && ranges[0].count == source->size()) {
       return source;
     } else {
       return source->slice(ranges[0].sourceIndex, ranges[0].count);
     }
   } else {
-    auto target =
-        BaseVector::create(source->type(), newTargetSize(ranges), options.pool);
+    auto target = BaseVector::create(source->type(), size, options.pool);
     target->copyRanges(source.get(), ranges);
     return target;
   }
@@ -870,7 +880,8 @@ void applyParentNullsToTargetChild(
       (child->encoding() == VectorEncoding::Simple::DICTIONARY ||
        child->encoding() == VectorEncoding::Simple::ROW ||
        child->encoding() == VectorEncoding::Simple::ARRAY ||
-       child->encoding() == VectorEncoding::Simple::MAP);
+       child->encoding() == VectorEncoding::Simple::MAP ||
+       child->encoding() == VectorEncoding::Simple::FLAT_MAP);
   if (!needsNullMerge) {
     if (child->size() > parentSize) {
       if (childMutable) {
@@ -890,72 +901,9 @@ void applyParentNullsToTargetChild(
     child->resetDataDependentFlags(nullptr);
     return;
   }
-  auto combinedNulls = allocateNulls(childSize, pool);
-  auto* rawCombined = combinedNulls->asMutable<uint64_t>();
-  if (auto* rawChildNulls = child->rawNulls()) {
-    bits::andBits(rawCombined, rawChildNulls, parentNulls, 0, childSize);
-  } else {
-    bits::copyBits(parentNulls, 0, rawCombined, 0, childSize);
-  }
-  switch (child->encoding()) {
-    case VectorEncoding::Simple::DICTIONARY: {
-      auto base = child->valueVector();
-      const auto* rawIndices = child->wrapInfo()->as<vector_size_t>();
-      if (isLazyNotLoaded(*base)) {
-        SelectivityVector baseRows(base->size(), false);
-        for (vector_size_t i = 0; i < childSize; ++i) {
-          if (!bits::isBitNull(rawCombined, i)) {
-            baseRows.setValid(rawIndices[i], true);
-          }
-        }
-        baseRows.updateBounds();
-        LazyVector::ensureLoadedRows(base, baseRows);
-        base = BaseVector::loadedVectorShared(base);
-      }
-      auto indices = child->size() > childSize
-          ? Buffer::slice<vector_size_t>(child->wrapInfo(), 0, childSize, pool)
-          : child->wrapInfo();
-      child = BaseVector::wrapInDictionary(
-          std::move(combinedNulls), std::move(indices), childSize, base);
-      break;
-    }
-    case VectorEncoding::Simple::ROW: {
-      auto* row = child->asUnchecked<RowVector>();
-      child = std::make_shared<RowVector>(
-          pool,
-          row->type(),
-          std::move(combinedNulls),
-          childSize,
-          row->children());
-      break;
-    }
-    case VectorEncoding::Simple::ARRAY: {
-      auto* arr = child->asUnchecked<ArrayVector>();
-      child = std::make_shared<ArrayVector>(
-          pool,
-          arr->type(),
-          std::move(combinedNulls),
-          childSize,
-          arr->offsets(),
-          arr->sizes(),
-          arr->elements());
-      break;
-    }
-    case VectorEncoding::Simple::MAP: {
-      auto* map = child->asUnchecked<MapVector>();
-      child = std::make_shared<MapVector>(
-          pool,
-          map->type(),
-          std::move(combinedNulls),
-          childSize,
-          map->offsets(),
-          map->sizes(),
-          map->mapKeys(),
-          map->mapValues());
-      break;
-    }
-    default:
-      VELOX_UNREACHABLE();
+  child = detail::applyParentNulls(child, parentNulls, childSize, pool);
+  if (child->size() > childSize) {
+    child = child->slice(0, childSize);
   }
 }
 
@@ -1561,20 +1509,29 @@ void copyImpl(
     }
     return;
   }
-  SelectivityVector sourceRows(source->size(), false);
-  for (const auto& range : ranges) {
-    if (range.count > 0 && range.sourceIndex < source->size()) {
-      sourceRows.setValidRange(
-          range.sourceIndex,
-          std::min<vector_size_t>(
-              range.sourceIndex + range.count, source->size()),
-          true);
-    }
-  }
-  sourceRows.updateBounds();
   DecodedVector decodedSource;
-  auto sourceBase = decodedSource.decodeAndGetBase(source, sourceRows);
-  decodedSource.nulls(&sourceRows);
+  VectorPtr sourceBase;
+  if (VectorEncoding::isDictionary(source->encoding()) ||
+      source->isConstantEncoding() ||
+      source->encoding() == VectorEncoding::Simple::SEQUENCE ||
+      source->isLazy() || isLazyNotLoaded(*source)) {
+    SelectivityVector sourceRows(source->size(), false);
+    for (const auto& range : ranges) {
+      if (range.count > 0 && range.sourceIndex < source->size()) {
+        sourceRows.setValidRange(
+            range.sourceIndex,
+            std::min<vector_size_t>(
+                range.sourceIndex + range.count, source->size()),
+            true);
+      }
+    }
+    sourceRows.updateBounds();
+    sourceBase = decodedSource.decodeAndGetBase(source, sourceRows);
+    decodedSource.nulls(&sourceRows);
+  } else {
+    sourceBase = decodedSource.decodeAndGetBase(source);
+    decodedSource.nulls();
+  }
   if (target) {
     copyIntoExisting(
         options,

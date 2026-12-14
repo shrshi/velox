@@ -1525,4 +1525,30 @@ TEST_F(VectorFuzzerTest, nullRatioPatternVariety) {
       << "Expected to observe multiple NULL patterns, but only saw "
       << patternsObserved;
 }
+
+TEST_F(VectorFuzzerTest, fuzzRowPreservesSharedChildren) {
+  VectorFuzzer::Options opts;
+  opts.vectorSize = 64;
+  opts.nullRatio = 0.5;
+  VectorFuzzer fuzzer(opts, pool(), 42);
+
+  auto base = fuzzer.fuzzFlat(BIGINT(), 32);
+  auto dictChild = fuzzer.fuzzDictionary(base, 64);
+  auto nestedRow = fuzzer.fuzzRow(
+      {fuzzer.fuzzDictionary(fuzzer.fuzzFlat(BIGINT(), 32), 64)}, {"n0"}, 64);
+  VectorPtr expectedDict = BaseVector::copy(*dictChild);
+  VectorPtr expectedNestedRow = BaseVector::copy(*nestedRow);
+
+  // Retain 'dictChild' and 'nestedRow' across fuzzRow(children, size) so
+  // use_count() > 1.
+  std::vector<VectorPtr> children = {dictChild, nestedRow};
+  auto row = fuzzer.fuzzRow(std::move(children), {"c0", "c1"}, 64);
+
+  dictChild->validate({});
+  nestedRow->validate({});
+  SelectivityVector allRows(64);
+  assertEqualVectors(&allRows, expectedDict, dictChild);
+  assertEqualVectors(&allRows, expectedNestedRow, nestedRow);
+  row->validate({});
+}
 } // namespace

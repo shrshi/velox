@@ -1381,8 +1381,26 @@ bool BaseVector::recursivelyReusable(const VectorPtr& vector) {
   }
 }
 
-// static
-void BaseVector::flattenVector(VectorPtr& vector) {
+namespace {
+SelectivityVector selectContainerElementRows(
+    const ArrayVectorBase& container,
+    vector_size_t elementsSize,
+    const SelectivityVector& validRows) {
+  SelectivityVector elementRows(elementsSize, false);
+  const auto* rawOffsets = container.rawOffsets();
+  const auto* rawSizes = container.rawSizes();
+  validRows.applyToSelected([&](vector_size_t row) {
+    if (row < container.size() && !container.isNullAt(row) &&
+        rawSizes[row] > 0) {
+      elementRows.setValidRange(
+          rawOffsets[row], rawOffsets[row] + rawSizes[row], true);
+    }
+  });
+  elementRows.updateBounds();
+  return elementRows;
+}
+
+void flattenVectorImpl(VectorPtr& vector, const SelectivityVector* validRows) {
   if (!vector) {
     return;
   }
@@ -1391,31 +1409,100 @@ void BaseVector::flattenVector(VectorPtr& vector) {
       return;
     case VectorEncoding::Simple::ROW: {
       auto* rowVector = vector->asUnchecked<RowVector>();
+      const auto rowSize = rowVector->size();
+      std::optional<SelectivityVector> childValidRows;
+      if (validRows || rowVector->rawNulls()) {
+        childValidRows.emplace(rowSize, validRows == nullptr);
+        if (validRows) {
+          const auto limit = std::min(rowSize, validRows->end());
+          validRows->applyToSelected([&](vector_size_t row) {
+            if (row < limit) {
+              childValidRows->setValid(row, true);
+            }
+          });
+          childValidRows->updateBounds();
+        }
+        if (const auto* rawNulls = rowVector->rawNulls()) {
+          childValidRows->deselectNulls(rawNulls, 0, rowSize);
+        }
+      }
+      SelectivityVector resizedChildRows;
       for (auto& child : rowVector->children()) {
-        BaseVector::flattenVector(child);
+        if (!child) {
+          continue;
+        }
+        if (!childValidRows.has_value()) {
+          flattenVectorImpl(child, nullptr);
+        } else if (child->size() == rowSize) {
+          flattenVectorImpl(child, &childValidRows.value());
+        } else {
+          resizedChildRows.resizeFill(child->size(), false);
+          const auto limit = std::min(rowSize, child->size());
+          childValidRows->applyToSelected([&](vector_size_t row) {
+            if (row < limit) {
+              resizedChildRows.setValid(row, true);
+            }
+          });
+          resizedChildRows.updateBounds();
+          flattenVectorImpl(child, &resizedChildRows);
+        }
       }
       return;
     }
     case VectorEncoding::Simple::ARRAY: {
       auto* arrayVector = vector->asUnchecked<ArrayVector>();
-      BaseVector::flattenVector(arrayVector->elements());
+      if (!validRows) {
+        flattenVectorImpl(arrayVector->elements(), nullptr);
+      } else {
+        auto elementRows = selectContainerElementRows(
+            *arrayVector, arrayVector->elements()->size(), *validRows);
+        flattenVectorImpl(arrayVector->elements(), &elementRows);
+      }
       return;
     }
     case VectorEncoding::Simple::MAP: {
       auto* mapVector = vector->asUnchecked<MapVector>();
-      BaseVector::flattenVector(mapVector->mapKeys());
-      BaseVector::flattenVector(mapVector->mapValues());
+      if (!validRows) {
+        flattenVectorImpl(mapVector->mapKeys(), nullptr);
+        flattenVectorImpl(mapVector->mapValues(), nullptr);
+      } else {
+        const auto childrenSize = std::min(
+            mapVector->mapKeys()->size(), mapVector->mapValues()->size());
+        auto elementRows =
+            selectContainerElementRows(*mapVector, childrenSize, *validRows);
+        flattenVectorImpl(mapVector->mapKeys(), &elementRows);
+        flattenVectorImpl(mapVector->mapValues(), &elementRows);
+      }
       return;
     }
     case VectorEncoding::Simple::LAZY: {
+      auto* lazy = vector->asUnchecked<LazyVector>();
+      if (validRows && !lazy->isLoaded()) {
+        DecodedVector decoded;
+        SelectivityVector baseRows;
+        LazyVector::ensureLoadedRows(vector, *validRows, decoded, baseRows);
+      }
       vector = vector->asUnchecked<LazyVector>()->loadedVectorShared();
-      BaseVector::flattenVector(vector);
+      flattenVectorImpl(vector, validRows);
       return;
     }
-    default:
-      BaseVector::ensureWritable(
-          SelectivityVector::empty(), vector->type(), vector->pool(), vector);
+    default: {
+      if (!validRows) {
+        BaseVector::ensureWritable(
+            SelectivityVector::empty(), vector->type(), vector->pool(), vector);
+      } else {
+        auto invalidRows = validRows->complement(vector->size());
+        BaseVector::ensureWritable(
+            invalidRows, vector->type(), vector->pool(), vector);
+      }
+    }
   }
+}
+} // namespace
+
+// static
+void BaseVector::flattenVector(VectorPtr& vector) {
+  flattenVectorImpl(vector, nullptr);
 }
 
 void BaseVector::prepareForReuse(VectorPtr& vector, vector_size_t size) {

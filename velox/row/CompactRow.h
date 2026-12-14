@@ -184,6 +184,7 @@ class CompactRow {
       const size_t* bufferOffsets) const;
 
   const TypeKind typeKind_;
+  VectorPtr vector_;
   DecodedVector decoded_;
 
   /// True if values of 'typeKind_' have fixed width.

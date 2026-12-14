@@ -1142,7 +1142,7 @@ TEST_F(AggregationTest, distinctWithGroupingKeysReordered) {
   const int numVectors{5};
   std::vector<RowVectorPtr> vectors;
   for (int i = 0; i < numVectors; ++i) {
-    vectors.push_back(fuzzer.fuzzRow(rowType_));
+    vectors.push_back(fuzzer.fuzzInputRow(rowType_));
   }
 
   createDuckDbTable(vectors);

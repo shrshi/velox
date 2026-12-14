@@ -896,11 +896,11 @@ RowVectorPtr VectorFuzzer::fuzzInputFlatRow(const RowTypePtr& rowType) {
 
 namespace {
 void fuzzDataBehindRowNulls(
-    const std::vector<VectorPtr>& children,
+    std::vector<VectorPtr>& children,
     const uint64_t* rawNulls,
     vector_size_t size,
     FuzzerGenerator& rng) {
-  for (const auto& child : children) {
+  for (auto& child : children) {
     if (!child || isLazyNotLoaded(*child)) {
       continue;
     }
@@ -908,10 +908,35 @@ void fuzzDataBehindRowNulls(
     if (limit == 0) {
       continue;
     }
-    if (child->encoding() == VectorEncoding::Simple::DICTIONARY &&
-        child->wrapInfo()->isMutable()) {
+    const bool sharedVector = child.use_count() > 1;
+    if (child->encoding() == VectorEncoding::Simple::DICTIONARY) {
       const auto baseSize = child->valueVector()->size();
-      auto* rawIndices = child->wrapInfo()->asMutable<vector_size_t>();
+      const bool needsClone = sharedVector || !child->wrapInfo()->isMutable();
+      if (needsClone && baseSize == 0) {
+        continue;
+      }
+      BufferPtr indices = !needsClone ? child->wrapInfo()
+                                      : AlignedBuffer::copy<vector_size_t>(
+                                            child->wrapInfo(), child->pool());
+      auto* rawIndices = indices->asMutable<vector_size_t>();
+      if (needsClone) {
+        std::vector<std::pair<vector_size_t, vector_size_t>> savedOutOfRange;
+        for (vector_size_t i = 0; i < child->size(); ++i) {
+          if (rawIndices[i] < 0 || rawIndices[i] >= baseSize) {
+            savedOutOfRange.emplace_back(i, rawIndices[i]);
+            rawIndices[i] = 0;
+          }
+        }
+        child = BaseVector::wrapInDictionary(
+            child->nulls(),
+            indices,
+            child->size(),
+            child->valueVector(),
+            /*flattenIfRedundant=*/false);
+        for (const auto& [idx, val] : savedOutOfRange) {
+          rawIndices[idx] = val;
+        }
+      }
       bits::forEachUnsetBit(rawNulls, 0, limit, [&](auto i) {
         rawIndices[i] = baseSize > 0
             ? rand<vector_size_t>(rng, baseSize, 2 * baseSize - 1)
@@ -921,22 +946,62 @@ void fuzzDataBehindRowNulls(
         child->encoding() == VectorEncoding::Simple::ARRAY ||
         child->encoding() == VectorEncoding::Simple::MAP) {
       auto* arr = child->asUnchecked<ArrayVectorBase>();
-      if (arr->offsets()->isMutable() && arr->sizes()->isMutable()) {
-        const auto bound = child->encoding() == VectorEncoding::Simple::ARRAY
-            ? child->asUnchecked<ArrayVector>()->elements()->size()
-            : std::min(
-                  child->asUnchecked<MapVector>()->mapKeys()->size(),
-                  child->asUnchecked<MapVector>()->mapValues()->size());
-        auto* rawOffsets = arr->offsets()->asMutable<vector_size_t>();
-        auto* rawSizes = arr->sizes()->asMutable<vector_size_t>();
-        bits::forEachUnsetBit(rawNulls, 0, limit, [&](auto i) {
-          rawOffsets[i] = rand<vector_size_t>(rng, bound + 1, 2 * bound + 1);
-          rawSizes[i] = rand<vector_size_t>(rng, 1, bound + 1);
-        });
+      BufferPtr offsets = (!sharedVector && arr->offsets()->isMutable())
+          ? arr->offsets()
+          : AlignedBuffer::copy<vector_size_t>(arr->offsets(), child->pool());
+      BufferPtr sizes = (!sharedVector && arr->sizes()->isMutable())
+          ? arr->sizes()
+          : AlignedBuffer::copy<vector_size_t>(arr->sizes(), child->pool());
+      if (sharedVector || offsets != arr->offsets() || sizes != arr->sizes()) {
+        if (child->encoding() == VectorEncoding::Simple::ARRAY) {
+          auto* arrayVec = child->asUnchecked<ArrayVector>();
+          child = std::make_shared<ArrayVector>(
+              child->pool(),
+              child->type(),
+              child->nulls(),
+              child->size(),
+              offsets,
+              sizes,
+              arrayVec->elements());
+        } else {
+          auto* mapVec = child->asUnchecked<MapVector>();
+          child = std::make_shared<MapVector>(
+              child->pool(),
+              child->type(),
+              child->nulls(),
+              child->size(),
+              offsets,
+              sizes,
+              mapVec->mapKeys(),
+              mapVec->mapValues());
+        }
       }
+      const auto bound = child->encoding() == VectorEncoding::Simple::ARRAY
+          ? child->asUnchecked<ArrayVector>()->elements()->size()
+          : std::min(
+                child->asUnchecked<MapVector>()->mapKeys()->size(),
+                child->asUnchecked<MapVector>()->mapValues()->size());
+      auto* rawOffsets = offsets->asMutable<vector_size_t>();
+      auto* rawSizes = sizes->asMutable<vector_size_t>();
+      bits::forEachUnsetBit(rawNulls, 0, limit, [&](auto i) {
+        rawOffsets[i] = rand<vector_size_t>(rng, bound + 1, 2 * bound + 1);
+        rawSizes[i] = rand<vector_size_t>(rng, 1, bound + 1);
+      });
     } else if (child->encoding() == VectorEncoding::Simple::ROW) {
-      fuzzDataBehindRowNulls(
-          child->asUnchecked<RowVector>()->children(), rawNulls, limit, rng);
+      if (sharedVector) {
+        auto* rowVec = child->asUnchecked<RowVector>();
+        auto grandChildren = rowVec->children();
+        fuzzDataBehindRowNulls(grandChildren, rawNulls, limit, rng);
+        child = std::make_shared<RowVector>(
+            child->pool(),
+            child->type(),
+            child->nulls(),
+            child->size(),
+            std::move(grandChildren));
+      } else {
+        fuzzDataBehindRowNulls(
+            child->asUnchecked<RowVector>()->children(), rawNulls, limit, rng);
+      }
     }
   }
 }

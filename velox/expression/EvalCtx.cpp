@@ -414,8 +414,9 @@ VectorPtr extendSizeByWrappingInDictionary(
   // Only fill in indices for existing rows in the vector.
   std::iota(rawIndices, rawIndices + currentSize, 0);
   // A nulls buffer is required otherwise wrapInDictionary() can return a
-  // constant. Populate nulls before constructing DictionaryVector so debug
-  // validation skips unreferenced/null positions in 'vector'.
+  // constant. Populate nulls before wrapInDictionary() so null positions are
+  // skipped during index-bounds validation (including currentSize == 0) and
+  // any redundant-dictionary flattening.
   auto nulls = allocateNulls(
       targetSize,
       context.pool(),

@@ -173,22 +173,7 @@ class RowVector : public BaseVector {
       const folly::Range<const CopyRange*>& ranges) override;
 
   VectorPtr testingCopyPreserveEncodings(
-      velox::memory::MemoryPool* pool = nullptr) const override {
-    std::vector<VectorPtr> copiedChildren(children_.size());
-
-    for (size_t i = 0; i < children_.size(); ++i) {
-      copiedChildren[i] = children_[i]->testingCopyPreserveEncodings(pool);
-    }
-
-    auto selfPool = pool ? pool : pool_;
-    return std::make_shared<RowVector>(
-        selfPool,
-        type_,
-        AlignedBuffer::copy(selfPool, nulls_),
-        length_,
-        std::move(copiedChildren),
-        nullCount_);
-  }
+      velox::memory::MemoryPool* pool = nullptr) const override;
 
   void transferOrCopyTo(velox::memory::MemoryPool* pool) override;
 

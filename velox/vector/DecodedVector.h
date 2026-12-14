@@ -129,10 +129,6 @@ class DecodedVector {
       const SelectivityVector& rows,
       bool loadLazy = true);
 
-  /// Marks unselected positions (and positions >= rows.end()) in [0, size()) as
-  /// null in this DecodedVector's owned nulls buffer.
-  void maskUnselectedRows(const SelectivityVector& rows);
-
   /// Returns the values buffer for the base vector. Assumes the vector is of
   /// scalar type and has been already decoded. Use indices() to access
   /// individual values, i.e. data()[indices[i]] returns the value at the

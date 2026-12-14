@@ -5155,5 +5155,24 @@ TEST_F(VectorTest, createMapOfArraysVectorWithNullRows) {
   EXPECT_EQ(elements->valueAt(arrays->offsetAt(1)), 30);
 }
 
+TEST_F(VectorTest, flattenRowWithNullsAndInvalidChildSlots) {
+  VectorFuzzer::Options opts;
+  opts.vectorSize = 64;
+  opts.nullRatio = 0.4;
+  VectorFuzzer fuzzer(opts, pool_.get(), 841739893);
+
+  auto rowType =
+      ROW({"s", "nested"},
+          {VARCHAR(),
+           ROW({"a", "m"}, {ARRAY(VARCHAR()), MAP(INTEGER(), VARCHAR())})});
+  for (int iter = 0; iter < 20; ++iter) {
+    VectorPtr row = fuzzer.fuzzRow(rowType);
+    VectorPtr expected = BaseVector::copy(*row);
+    BaseVector::flattenVector(row);
+    row->validate({});
+    test::assertEqualVectors(expected, row);
+  }
+}
+
 } // namespace
 } // namespace facebook::velox

@@ -40,8 +40,11 @@ class GetArrayStructFieldsFunction : public exec::VectorFunction {
     auto elements = decodedElement.base()->as<RowVector>();
     auto fieldVector = elements->childAt(ordinal_);
 
-    VectorPtr fieldResult = fieldVector;
-    if (elements->mayHaveNulls()) {
+    VectorPtr fieldResult = velox::detail::applyParentNulls(
+        fieldVector, elements->rawNulls(), elements->size(), context.pool());
+    if (elements->mayHaveNulls() &&
+        (fieldResult->encoding() != VectorEncoding::Simple::DICTIONARY ||
+         fieldResult->size() < elements->size())) {
       auto size = elements->size();
       auto indices =
           AlignedBuffer::allocate<vector_size_t>(size, context.pool());

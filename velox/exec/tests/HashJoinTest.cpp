@@ -639,10 +639,10 @@ TEST_P(HashJoinTest, booleanJoinFilterDictionaryValidation) {
     auto probeType = ROW({"t0", "t1"}, {INTEGER(), BOOLEAN()});
     auto buildType = ROW({"u0", "u1"}, {INTEGER(), BOOLEAN()});
 
-    // Use fuzzRow which wraps columns in dictionary/constant encoding,
+    // Use fuzzInputRow which wraps columns in dictionary/constant encoding,
     // matching the JoinFuzzer's ENCODED input type.
-    std::vector<RowVectorPtr> probeVectors = {fuzzer.fuzzRow(probeType)};
-    std::vector<RowVectorPtr> buildVectors = {fuzzer.fuzzRow(buildType)};
+    std::vector<RowVectorPtr> probeVectors = {fuzzer.fuzzInputRow(probeType)};
+    std::vector<RowVectorPtr> buildVectors = {fuzzer.fuzzInputRow(buildType)};
 
     for (int batchSize : {3, 5}) {
       HashJoinBuilder(*pool_, duckDbQueryRunner_, driverExecutor_.get())
@@ -682,8 +682,8 @@ TEST_P(HashJoinTest, booleanPayloadFilterDictionaryValidation) {
     auto probeType = ROW({"t0", "t1"}, {INTEGER(), BOOLEAN()});
     auto buildType = ROW({"u0", "u1"}, {INTEGER(), BOOLEAN()});
 
-    std::vector<RowVectorPtr> probeVectors = {fuzzer.fuzzRow(probeType)};
-    std::vector<RowVectorPtr> buildVectors = {fuzzer.fuzzRow(buildType)};
+    std::vector<RowVectorPtr> probeVectors = {fuzzer.fuzzInputRow(probeType)};
+    std::vector<RowVectorPtr> buildVectors = {fuzzer.fuzzInputRow(buildType)};
 
     for (int batchSize : {3, 5}) {
       HashJoinBuilder(*pool_, duckDbQueryRunner_, driverExecutor_.get())

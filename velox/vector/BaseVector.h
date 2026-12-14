@@ -1157,6 +1157,15 @@ inline uint64_t BaseVector::byteSize<UnknownValue>(vector_size_t) {
 
 namespace detail {
 bool isLazyNotLoadedImpl(const BaseVector& vector);
+
+/// Returns a shallow view of 'child' with null positions from 'parentNulls'
+/// (and any positions >= 'parentSize') added to its nulls mask so 'child' can
+/// be validated, decoded, or wrapped standalone.
+VectorPtr applyParentNulls(
+    const VectorPtr& child,
+    const uint64_t* parentNulls,
+    vector_size_t parentSize,
+    velox::memory::MemoryPool* pool);
 } // namespace detail
 
 /// Returns true if vector is a Lazy vector, possibly wrapped, that hasn't

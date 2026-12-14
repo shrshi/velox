@@ -43,7 +43,11 @@ class GetStructFieldFunction : public exec::VectorFunction {
         ordinal_,
         rowData->childrenSize(),
         "Invalid ordinal. Should be smaller than the children size of input row vector.");
-    const VectorPtr& child = rowData->childAt(ordinal_);
+    auto child = velox::detail::applyParentNulls(
+        rowData->childAt(ordinal_),
+        rowData->rawNulls(),
+        rowData->size(),
+        context.pool());
 
     VectorPtr fieldResult;
     if (decoded->isIdentityMapping()) {
