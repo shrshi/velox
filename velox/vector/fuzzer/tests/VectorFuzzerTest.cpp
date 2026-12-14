@@ -567,22 +567,26 @@ TEST_F(VectorFuzzerTest, fuzzDataBehindNulls) {
     opts.dictionaryHasNulls = false;
     VectorFuzzer fuzzer(opts, pool());
 
-    auto row = fuzzer.fuzzRow(
-        {fuzzer.fuzzDictionary(fuzzer.fuzzFlat(BIGINT(), kSize), kSize),
-         fuzzer.fuzzArray(fuzzer.fuzzFlat(BIGINT(), kSize), kSize),
-         fuzzer.fuzzMap(
-             fuzzer.fuzzFlatNotNull(INTEGER(), kSize),
-             fuzzer.fuzzFlat(BIGINT(), kSize),
-             kSize),
-         fuzzer.fuzzRow(
-             {fuzzer.fuzzDictionary(fuzzer.fuzzFlat(BIGINT(), kSize), kSize)},
-             kSize),
-         BaseVector::wrapInConstant(
-             kSize,
-             0,
-             fuzzer.fuzzArray(
-                 fuzzer.fuzzFlat(BIGINT(), kSize * 4), kSize * 4))},
-        kSize);
+    std::vector<VectorPtr> nestedChildren;
+    nestedChildren.push_back(
+        fuzzer.fuzzDictionary(fuzzer.fuzzFlat(BIGINT(), kSize), kSize));
+
+    std::vector<VectorPtr> children;
+    children.push_back(
+        fuzzer.fuzzDictionary(fuzzer.fuzzFlat(BIGINT(), kSize), kSize));
+    children.push_back(
+        fuzzer.fuzzArray(fuzzer.fuzzFlat(BIGINT(), kSize), kSize));
+    children.push_back(fuzzer.fuzzMap(
+        fuzzer.fuzzFlatNotNull(INTEGER(), kSize),
+        fuzzer.fuzzFlat(BIGINT(), kSize),
+        kSize));
+    children.push_back(fuzzer.fuzzRow(std::move(nestedChildren), kSize));
+    children.push_back(
+        BaseVector::wrapInConstant(
+            kSize,
+            0,
+            fuzzer.fuzzArray(fuzzer.fuzzFlat(BIGINT(), kSize * 4), kSize * 4)));
+    auto row = fuzzer.fuzzRow(std::move(children), kSize);
     ASSERT_NO_THROW(row->validate({}));
     ASSERT_NO_THROW(row->slice(1, kSize - 1)->validate({}));
     ASSERT_NO_THROW(fuzzer.fuzzDictionary(row, kSize)->validate({}));
