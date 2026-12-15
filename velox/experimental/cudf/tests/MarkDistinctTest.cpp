@@ -15,6 +15,7 @@
  */
 
 #include "velox/experimental/cudf/CudfConfig.h"
+#include "velox/experimental/cudf/exec/CudfConversion.h"
 #include "velox/experimental/cudf/exec/CudfMarkDistinct.h"
 #include "velox/experimental/cudf/exec/GpuResources.h"
 #include "velox/experimental/cudf/exec/ToCudf.h"
@@ -99,7 +100,7 @@ TEST_F(CudfMarkDistinctTest, multiBatch) {
 
   std::shared_ptr<exec::Task> task;
   auto result = AssertQueryBuilder(plan)
-                    .config(cudf_velox::CudfConfig::kCudfGpuBatchSizeRows, "3")
+                    .config(cudf_velox::CudfFromVelox::kGpuBatchSizeRows, "3")
                     .copyResults(pool(), task);
   EXPECT_EQ(
       task->taskStats().operatorStats().at("CudfMarkDistinct").inputVectors, 2);
@@ -231,7 +232,7 @@ TEST_F(CudfMarkDistinctTest, threeBatches) {
 
   std::shared_ptr<exec::Task> task;
   auto result = AssertQueryBuilder(plan)
-                    .config(cudf_velox::CudfConfig::kCudfGpuBatchSizeRows, "2")
+                    .config(cudf_velox::CudfFromVelox::kGpuBatchSizeRows, "2")
                     .copyResults(pool(), task);
   EXPECT_EQ(
       task->taskStats().operatorStats().at("CudfMarkDistinct").inputVectors, 3);
@@ -262,7 +263,7 @@ TEST_F(CudfMarkDistinctTest, allDuplicates) {
 
   std::shared_ptr<exec::Task> task;
   auto result = AssertQueryBuilder(plan)
-                    .config(cudf_velox::CudfConfig::kCudfGpuBatchSizeRows, "3")
+                    .config(cudf_velox::CudfFromVelox::kGpuBatchSizeRows, "3")
                     .copyResults(pool(), task);
   EXPECT_EQ(
       task->taskStats().operatorStats().at("CudfMarkDistinct").inputVectors, 2);
@@ -292,7 +293,7 @@ TEST_F(CudfMarkDistinctTest, emptyBatch) {
 
   std::shared_ptr<exec::Task> task;
   auto result = AssertQueryBuilder(plan)
-                    .config(cudf_velox::CudfConfig::kCudfGpuBatchSizeRows, "2")
+                    .config(cudf_velox::CudfFromVelox::kGpuBatchSizeRows, "2")
                     .copyResults(pool(), task);
   EXPECT_EQ(
       task->taskStats().operatorStats().at("CudfMarkDistinct").inputVectors, 2);
@@ -335,7 +336,7 @@ TEST_F(CudfMarkDistinctTest, persistentStateAcrossInputStreams) {
                   .planNode();
 
   auto result = AssertQueryBuilder(plan)
-                    .config(cudf_velox::CudfConfig::kCudfGpuBatchSizeRows, "2")
+                    .config(cudf_velox::CudfFromVelox::kGpuBatchSizeRows, "2")
                     .copyResults(pool());
 
   ASSERT_EQ(1, result->size());

@@ -431,11 +431,23 @@ TEST_F(AdapterOperatorTest, fromVeloxRejectsDeviceInput) {
       "CudfFromVelox received a device-resident CudfVector");
 }
 
-TEST_F(AdapterOperatorTest, fromVeloxUsesCudfConfigGpuBatchSizeRowsDefault) {
-  auto& config = cudf_velox::CudfConfig::getInstance();
-  auto guard = folly::makeGuard([&config, saved = config.gpuBatchSizeRows] {
-    config.gpuBatchSizeRows = saved;
-  });
+TEST_F(AdapterOperatorTest, fromVeloxUsesDefaultGpuBatchSizeRows) {
+  auto guard = folly::makeGuard(
+      [saved = cudf_velox::CudfFromVelox::defaultGpuBatchSizeRows()] {
+        cudf_velox::CudfFromVelox::setDefaultGpuBatchSizeRows(saved);
+      });
+
+  EXPECT_EQ(
+      cudf_velox::CudfFromVelox::defaultGpuBatchSizeRows(),
+      cudf_velox::CudfFromVelox::kDefaultGpuBatchSizeRows);
+  for (int32_t invalid : {0, -1}) {
+    VELOX_ASSERT_USER_THROW(
+        cudf_velox::CudfFromVelox::setDefaultGpuBatchSizeRows(invalid),
+        "velox.cudf.gpu_batch_size_rows must be > 0");
+  }
+  EXPECT_EQ(
+      cudf_velox::CudfFromVelox::defaultGpuBatchSizeRows(),
+      cudf_velox::CudfFromVelox::kDefaultGpuBatchSizeRows);
 
   auto batch = makeNamedRowVector("c0", makeFlatVector<int64_t>({1, 2}));
   auto plan = PlanBuilder()
@@ -446,14 +458,14 @@ TEST_F(AdapterOperatorTest, fromVeloxUsesCudfConfigGpuBatchSizeRowsDefault) {
     AssertQueryBuilder builder(plan);
     if (queryOverride) {
       builder.config(
-          cudf_velox::CudfConfig::kCudfGpuBatchSizeRows, *queryOverride);
+          cudf_velox::CudfFromVelox::kGpuBatchSizeRows, *queryOverride);
     }
     std::shared_ptr<exec::Task> task;
     builder.copyResults(pool(), task);
     return task->taskStats().operatorStats().at("CudfFromVelox").outputVectors;
   };
 
-  config.gpuBatchSizeRows = 2;
+  cudf_velox::CudfFromVelox::setDefaultGpuBatchSizeRows(2);
   EXPECT_EQ(fromVeloxOutputVectors(std::nullopt), 3);
   EXPECT_EQ(fromVeloxOutputVectors("1000"), 1);
 }

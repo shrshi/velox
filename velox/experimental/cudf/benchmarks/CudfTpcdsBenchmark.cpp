@@ -102,7 +102,7 @@ void CudfTpcdsBenchmark::initialize() {
         cudfHiveConnector->connectorId(), cudfHiveConnector);
   }
 
-  queryConfigs_[cudf_velox::CudfConfig::kCudfGpuBatchSizeRows] =
+  queryConfigs_[cudf_velox::CudfFromVelox::kGpuBatchSizeRows] =
       std::to_string(FLAGS_cudf_gpu_batch_size_rows);
 }
 

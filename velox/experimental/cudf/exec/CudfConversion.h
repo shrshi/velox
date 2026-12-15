@@ -31,6 +31,18 @@ namespace facebook::velox::cudf_velox {
 
 class CudfFromVelox : public CudfOperatorBase {
  public:
+  static constexpr const char* kGpuBatchSizeRows =
+      "velox.cudf.gpu_batch_size_rows";
+  static constexpr int32_t kDefaultGpuBatchSizeRows = 100'000;
+
+  /// Returns the process-wide default target batch size in rows used when
+  /// kGpuBatchSizeRows is not set in QueryConfig.
+  static int32_t defaultGpuBatchSizeRows();
+
+  /// Sets the process-wide default target batch size in rows used when
+  /// kGpuBatchSizeRows is not set in QueryConfig. Must be > 0.
+  static void setDefaultGpuBatchSizeRows(int32_t rows);
+
   CudfFromVelox(
       int32_t operatorId,
       RowTypePtr outputType,
